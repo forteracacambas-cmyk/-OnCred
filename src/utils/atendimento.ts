@@ -203,6 +203,7 @@ export function handoffMessage() {
 
 export interface AssignmentResult {
   href: string;
+  appHref: string;
   trackContact: boolean;
   eventId: string;
   agentName?: string;
@@ -299,9 +300,17 @@ export function assignAttendant() {
                 teamObj = localTeams.find((t: any) =>
                   t.id === fixedTeam || String(t.slug).toLowerCase() === fixedTeam.toLowerCase()
                 );
-                const pool = teamObj
-                  ? localAgents.filter((a: any) => a.active !== 0 && a.team_id === teamObj.id)
-                  : [];
+                let pool: any[] = [];
+                if (teamObj) {
+                  if (teamObj.sync_mode === "general_same" || teamObj.sync_mode === "general_reverse") {
+                    pool = localAgents.filter((a: any) => a.active !== 0 && !a.team_id);
+                    if (teamObj.sync_mode === "general_reverse") {
+                      pool = [...pool].reverse();
+                    }
+                  } else {
+                    pool = localAgents.filter((a: any) => a.active !== 0 && a.team_id === teamObj.id);
+                  }
+                }
                 if (pool.length > 0) selected = pool[0];
               } else {
                 const generalPool = localAgents.filter((a: any) => a.active !== 0 && !a.team_id);
@@ -329,8 +338,10 @@ export function assignAttendant() {
     }
     if (!/^55\d{10,11}$/.test(phone))
       throw new Error("Número de atendimento inválido.");
+    const encodedMessage = encodeURIComponent(handoffMessage());
     return {
-      href: "https://wa.me/" + phone + "?text=" + encodeURIComponent(handoffMessage()),
+      href: "https://wa.me/" + phone + "?text=" + encodedMessage,
+      appHref: "whatsapp://send?phone=" + phone + "&text=" + encodedMessage,
       trackContact: data.trackContact === true,
       eventId: data.eventId,
       agentName: data.name || data.agentName,
@@ -352,9 +363,9 @@ export async function trackAttendantEntry(data: { href?: string; trackContact: b
 
   try {
     loadPixel();
-    // A fresh routing page must give the asynchronous SDK time to initialize.
+    // Wait briefly for the async SDK without stalling iOS Safari redirect allowance.
     await new Promise<void>((resolve) => {
-      const timer = window.setTimeout(resolve, 1500);
+      const timer = window.setTimeout(resolve, 400);
       window.ttq?.ready(() => { window.clearTimeout(timer); resolve(); });
     });
     // Disparo oficial do Pixel TikTok ZM SCD (DBNB4HJC77U6ITB73GS0)

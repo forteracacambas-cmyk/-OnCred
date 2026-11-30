@@ -1,15 +1,62 @@
 import { useEffect, useRef, useState } from "react";
 import { assignAttendant, hasValidRecentHandoff, isValidHandoffId, loadPixel, trackAttendantEntry } from "../utils/atendimento";
 
+function detectMobileDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
+}
+
+function detectEmbeddedFrame(): boolean {
+  try {
+    return typeof window !== "undefined" && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export default function AttendantRedirect() {
   const [href, setHref] = useState("");
+  const [appHref, setAppHref] = useState("");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [agentName, setAgentName] = useState("");
   const [teamName, setTeamName] = useState("");
   const [isDirect, setIsDirect] = useState(false);
   const [noHandoff, setNoHandoff] = useState(false);
+  const [handedOff, setHandedOff] = useState(false);
+  const [isMobile] = useState(() => detectMobileDevice());
+  const [isEmbedded] = useState(() => detectEmbeddedFrame());
   const opening = useRef(false);
+  const fallbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const clearFallback = () => {
+      if (fallbackTimerRef.current !== null) {
+        window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerRef.current = null;
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        clearFallback();
+        setHandedOff(true);
+      }
+    };
+    const handlePageShow = () => {
+      if (opening.current) {
+        setHandedOff(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", clearFallback);
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      clearFallback();
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", clearFallback);
+      window.removeEventListener("pageshow", handlePageShow);
+    };
+  }, []);
 
   useEffect(() => {
     document.title = "Conectando ao atendimento | ZM SCD";
@@ -31,18 +78,42 @@ export default function AttendantRedirect() {
     loadPixel();
     let alive = true;
     setError("");
+    setHandedOff(false);
     (async () => {
       try {
         const data = await assignAttendant();
         if (!alive) return;
         setHref(data.href);
+        setAppHref(data.appHref);
         if (data.agentName) setAgentName(data.agentName);
         if (data.teamName) setTeamName(data.teamName);
         if (data.isDirect) setIsDirect(true);
         await trackAttendantEntry(data);
         if (alive && !opening.current) {
           opening.current = true;
-          location.replace(data.href);
+          if (isEmbedded) {
+            try {
+              const targetUrl = isMobile ? data.appHref : data.href;
+              window.top?.location.assign(targetUrl);
+            } catch {
+              // Iframe sandbox blocks top navigation; direct user-tap buttons below remain available.
+            }
+            setHandedOff(true);
+          } else if (isMobile && data.appHref) {
+            // Prefer native WhatsApp URI directly on iPhone/Safari/Android to avoid web interstitial blocking.
+            window.location.href = data.appHref;
+            fallbackTimerRef.current = window.setTimeout(() => {
+              if (!document.hidden) {
+                setHandedOff(true);
+                window.location.assign(data.href);
+              }
+            }, 950);
+          } else {
+            window.location.assign(data.href);
+            fallbackTimerRef.current = window.setTimeout(() => {
+              if (!document.hidden) setHandedOff(true);
+            }, 1000);
+          }
         }
       } catch (e: any) {
         if (alive) {
@@ -57,7 +128,11 @@ export default function AttendantRedirect() {
       }
     })();
     return () => { alive = false; };
-  }, [attempt]);
+  }, [attempt, isEmbedded, isMobile]);
+
+  const linkTarget = isEmbedded ? "_top" : undefined;
+  const primaryHref = isMobile && appHref ? appHref : href;
+  const secondaryHref = isMobile && appHref ? href : "";
 
   if (noHandoff) {
     return (
@@ -91,7 +166,9 @@ export default function AttendantRedirect() {
     <main className="min-h-screen bg-slate-900 text-white flex items-center justify-center px-5 py-10">
       <section className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-800 p-7 text-center shadow-2xl">
         <p className="text-sm font-semibold tracking-widest text-blue-300 mb-6">ZM SCD</p>
-        {!error && <div aria-hidden="true" className="mx-auto mb-5 h-10 w-10 animate-spin rounded-full border-4 border-slate-600 border-t-emerald-400" />}
+        {!error && !handedOff && (
+          <div aria-hidden="true" className="mx-auto mb-5 h-10 w-10 animate-spin rounded-full border-4 border-slate-600 border-t-emerald-400" />
+        )}
         <h1 className="text-2xl font-bold mb-3">
           {error
             ? "Não conseguimos conectar agora"
@@ -111,8 +188,31 @@ export default function AttendantRedirect() {
             : "Direcionando você para o WhatsApp de um atendente cadastrado neste canal. Sua mensagem está pronta para revisão antes do envio.")}
         </p>
         {/* Pixel de conversão ativado automaticamente nesta página (/contato) */}
-        {href && <a href={href} className="block rounded-xl bg-emerald-500 px-5 py-4 text-slate-950 font-bold hover:bg-emerald-400">Abrir WhatsApp</a>}
-        {href && <p className="text-xs text-slate-400 mt-3">Se o aplicativo não abrir automaticamente, toque no botão acima.</p>}
+        {primaryHref && (
+          <a
+            href={primaryHref}
+            target={linkTarget}
+            rel={linkTarget ? "noopener noreferrer" : undefined}
+            className="block rounded-xl bg-emerald-500 px-5 py-4 text-slate-950 font-bold hover:bg-emerald-400 transition-colors"
+          >
+            {isMobile && appHref ? "Abrir no aplicativo WhatsApp" : "Abrir WhatsApp"}
+          </a>
+        )}
+        {secondaryHref && (
+          <a
+            href={secondaryHref}
+            target={linkTarget}
+            rel={linkTarget ? "noopener noreferrer" : undefined}
+            className="block mt-2.5 rounded-xl border border-white/15 bg-slate-900/60 px-5 py-3 text-sm font-semibold text-slate-200 hover:bg-slate-900 transition-colors"
+          >
+            Abrir pelo navegador (wa.me)
+          </a>
+        )}
+        {href && (
+          <p className="text-xs text-slate-400 mt-3">
+            Se o aplicativo não abrir automaticamente, toque no botão acima para abrir direto no WhatsApp.
+          </p>
+        )}
         {error && <button onClick={() => setAttempt(v => v + 1)} className="w-full rounded-xl bg-blue-600 px-5 py-4 font-bold hover:bg-blue-500">Tentar novamente</button>}
         {error && <a href="https://zmscd.online/" className="block mt-4 underline text-blue-200">Voltar à página inicial da ZM SCD</a>}
         <p className="mt-5 text-[11px] text-slate-400 leading-relaxed border-t border-white/10 pt-4">

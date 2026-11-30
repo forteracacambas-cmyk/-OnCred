@@ -71,7 +71,6 @@ function devApiPlugin() {
     generalUsed: 0,
     dayKey: getSpDayKey(),
     devDeliveries: {} as Record<string, number>,
-    devCatchup: [] as Array<{ scope_key: string; agent_id: string; remaining: number; created_at: number }>,
     devSessions: [] as Array<{ token: string; expires: number }>,
   });
 
@@ -84,7 +83,6 @@ function devApiPlugin() {
             ...defaultState(),
             ...parsed,
             devDeliveries: parsed.devDeliveries && typeof parsed.devDeliveries === 'object' ? parsed.devDeliveries : {},
-            devCatchup: Array.isArray(parsed.devCatchup) ? parsed.devCatchup : [],
             devSessions: Array.isArray(parsed.devSessions) ? parsed.devSessions : [],
           };
         }
@@ -99,7 +97,6 @@ function devApiPlugin() {
     if (state.dayKey !== today) {
       state.dayKey = today;
       state.devDeliveries = {};
-      state.devCatchup = [];
     }
   };
   const persistState = () => {
@@ -112,23 +109,6 @@ function devApiPlugin() {
   const extractAdminCookie = (req: any) =>
     String(req.headers?.cookie || '')
       .match(/(?:^|;\s*)oncred_admin=([0-9a-f-]{16,120})(?:;|$)/i)?.[1] || '';
-
-  const pruneScopeCatchups = (scopeKey: string, pool: any[]) => {
-    const poolIds = new Set(pool.map((a: any) => a.id));
-    state.devCatchup = (state.devCatchup || []).filter((c: any) => {
-      if (c.scope_key !== scopeKey) return true;
-      if (Number(c.remaining) <= 0 || !poolIds.has(c.agent_id)) return false;
-      const aCnt = Number(state.devDeliveries[c.agent_id] || 0);
-      let maxOther = 0;
-      for (const b of pool) {
-        if (b.id !== c.agent_id) {
-          const bc = Number(state.devDeliveries[b.id] || 0);
-          if (bc > maxOther) maxOther = bc;
-        }
-      }
-      return aCnt < maxOther;
-    });
-  };
 
   const computeDevQueuePreview = (
     scopeKey: string,
@@ -157,128 +137,40 @@ function devApiPlugin() {
       counts.set(a.id, c);
       if (c > initialMaxToday) initialMaxToday = c;
     }
-    const poolById = new Map(sortedPool.map((a) => [a.id, a]));
+    const poolById = new Map<string, any>(sortedPool.map((a: any) => [a.id, a]));
     const scopeById = new Map<string, any>();
     for (const a of allAgentsInScope) scopeById.set(a.id, a);
     for (const a of sortedPool) scopeById.set(a.id, a);
 
-    const catchupQueue = (state.devCatchup || [])
-      .filter((c: any) => c.scope_key === scopeKey && Number(c.remaining) > 0 && poolById.has(c.agent_id))
-      .map((c: any) => ({
-        agent: poolById.get(c.agent_id),
-        remaining: Number(c.remaining),
-        createdAt: Number(c.created_at || 0),
-      }))
-      .sort((a: any, b: any) => {
-        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-        return reverse
-          ? (b.agent.position - a.agent.position) || String(a.agent.id).localeCompare(String(b.agent.id))
-          : (a.agent.position - b.agent.position) || String(a.agent.id).localeCompare(String(b.agent.id));
-      });
-
-    const pruneSim = () => {
-      for (let i = catchupQueue.length - 1; i >= 0; i--) {
-        const item = catchupQueue[i];
-        let maxOther = 0;
-        for (const a of sortedPool) {
-          if (a.id !== item.agent.id) {
-            const val = counts.get(a.id) || 0;
-            if (val > maxOther) maxOther = val;
-          }
-        }
-        if (item.remaining <= 0 || (counts.get(item.agent.id) || 0) >= maxOther) {
-          catchupQueue.splice(i, 1);
-        }
-      }
-    };
-    pruneSim();
-
-    let simCursorId = cursorAgentId || null;
-    let simUsed = cleanUsed;
-
-    const stepOne = () => {
-      pruneSim();
-      if (catchupQueue.length > 0) {
-        const head = catchupQueue[0];
-        let maxOther = 0;
-        for (const a of sortedPool) {
-          if (a.id !== head.agent.id) {
-            const val = counts.get(a.id) || 0;
-            if (val > maxOther) maxOther = val;
-          }
-        }
-        const effRem = Math.min(head.remaining, Math.max(0, maxOther - (counts.get(head.agent.id) || 0)));
-        counts.set(head.agent.id, (counts.get(head.agent.id) || 0) + 1);
-        head.remaining -= 1;
-        pruneSim();
-        if (catchupQueue.length === 0) {
-          simCursorId = null;
-          simUsed = 0;
-        }
-        return {
-          selected: head.agent,
-          equalizing: true,
-          remainingBeforeStep: effRem,
-          usedInBatch: Math.max(0, Math.min(cleanBatch, cleanBatch - effRem)),
-        };
-      }
-
-      const activeCursor = simCursorId ? poolById.get(simCursorId) : undefined;
-      if (simUsed < cleanBatch && activeCursor) {
-        const usedBefore = simUsed;
-        simUsed = usedBefore + 1;
-        counts.set(activeCursor.id, (counts.get(activeCursor.id) || 0) + 1);
-        return {
-          selected: activeCursor,
-          equalizing: false,
-          remainingBeforeStep: cleanBatch - usedBefore,
-          usedInBatch: usedBefore,
-        };
-      }
-
-      const cursorRef = simCursorId ? scopeById.get(simCursorId) : undefined;
-      let chosen = sortedPool[0];
-      if (cursorRef) {
-        const after = sortedPool.find((a) =>
+    const nextAfter = (fromAgentId: string | null | undefined): any => {
+      const ref = fromAgentId ? scopeById.get(fromAgentId) : undefined;
+      if (ref) {
+        const after = sortedPool.find((a: any) =>
           reverse
-            ? a.position < cursorRef.position || (a.position === cursorRef.position && String(a.id) < String(cursorRef.id))
-            : a.position > cursorRef.position || (a.position === cursorRef.position && String(a.id) > String(cursorRef.id)),
+            ? a.position < ref.position || (a.position === ref.position && String(a.id) < String(ref.id))
+            : a.position > ref.position || (a.position === ref.position && String(a.id) > String(ref.id)),
         );
-        if (after) chosen = after;
+        if (after) return after;
       }
-      simCursorId = chosen.id;
-      simUsed = 1;
-      counts.set(chosen.id, (counts.get(chosen.id) || 0) + 1);
-      return {
-        selected: chosen,
-        equalizing: false,
-        remainingBeforeStep: cleanBatch,
-        usedInBatch: 0,
-      };
+      return sortedPool[0];
     };
 
-    const firstStep = stepOne();
-    const firstAgent = firstStep.selected;
-    const initialFirstToday = Number(state.devDeliveries[firstAgent.id] || 0);
-    const initialMissing = firstStep.equalizing ? firstStep.remainingBeforeStep : 0;
+    const activeCursor = cursorAgentId ? poolById.get(cursorAgentId) : undefined;
+    let firstAgent: any;
+    let usedInBatch: number;
+    let remainingToSwitch: number | null;
 
-    let consecutiveCount = 1;
-    let nextCandidate: any = null;
-    if (sortedPool.length > 1) {
-      const maxSimSteps = cleanBatch * 2 + 10;
-      for (let step = 0; step < maxSimSteps && step < 2500; step++) {
-        const nextStep = stepOne();
-        if (nextStep.selected.id !== firstAgent.id) {
-          nextCandidate = {
-            agent: nextStep.selected,
-            equalizing: nextStep.equalizing,
-            missing: nextStep.equalizing ? nextStep.remainingBeforeStep : 0,
-          };
-          break;
-        }
-        consecutiveCount++;
-      }
+    if (cleanUsed < cleanBatch && activeCursor) {
+      firstAgent = activeCursor;
+      usedInBatch = cleanUsed;
+      remainingToSwitch = sortedPool.length > 1 ? cleanBatch - cleanUsed : null;
+    } else {
+      firstAgent = nextAfter(cursorAgentId);
+      usedInBatch = 0;
+      remainingToSwitch = sortedPool.length > 1 ? cleanBatch : null;
     }
+
+    const nextAgent = sortedPool.length > 1 ? nextAfter(firstAgent.id) : null;
 
     return {
       activeCount: sortedPool.length,
@@ -288,27 +180,27 @@ function devApiPlugin() {
         id: firstAgent.id,
         name: firstAgent.name,
         phone: firstAgent.phone,
-        todayCount: initialFirstToday,
-        usedInBatch: firstStep.usedInBatch,
+        todayCount: Number(counts.get(firstAgent.id) || 0),
+        usedInBatch,
         batchSize: cleanBatch,
-        remainingToSwitch: sortedPool.length > 1 ? consecutiveCount : null,
-        equalizing: firstStep.equalizing,
-        missingToEqualize: initialMissing,
+        remainingToSwitch,
+        equalizing: false,
+        missingToEqualize: 0,
       },
-      nextUp: nextCandidate
+      nextUp: nextAgent
         ? {
-            id: nextCandidate.agent.id,
-            name: nextCandidate.agent.name,
-            todayCount: Number(state.devDeliveries[nextCandidate.agent.id] || 0),
-            equalizing: nextCandidate.equalizing,
-            missingToEqualize: nextCandidate.missing,
+            id: nextAgent.id,
+            name: nextAgent.name,
+            todayCount: Number(counts.get(nextAgent.id) || 0),
+            equalizing: false,
+            missingToEqualize: 0,
           }
         : null,
     };
   };
 
   const selectOrderedAgent = (
-    scopeKey: string,
+    _scopeKey: string,
     pool: any[],
     cursorId: string | null | undefined,
     used: number,
@@ -317,44 +209,12 @@ function devApiPlugin() {
   ) => {
     ensureTodayCounters();
     const cleanBatch = Math.max(1, Number(batchSize) || 1);
-    const sorted = [...pool].sort((a, b) =>
+    const sorted = [...pool].sort((a: any, b: any) =>
       reverse
         ? (b.position - a.position) || String(b.id).localeCompare(String(a.id))
         : (a.position - b.position) || String(a.id).localeCompare(String(b.id)),
     );
-    const poolById = new Map(sorted.map((a) => [a.id, a]));
-    pruneScopeCatchups(scopeKey, sorted);
-
-    const activeCatchups = (state.devCatchup || [])
-      .filter((c: any) => c.scope_key === scopeKey && Number(c.remaining) > 0 && poolById.has(c.agent_id))
-      .sort((a: any, b: any) => {
-        if ((a.created_at || 0) !== (b.created_at || 0)) return (a.created_at || 0) - (b.created_at || 0);
-        const agA = poolById.get(a.agent_id);
-        const agB = poolById.get(b.agent_id);
-        return reverse
-          ? (agB.position - agA.position) || String(agA.id).localeCompare(String(agB.id))
-          : (agA.position - agB.position) || String(agA.id).localeCompare(String(agB.id));
-      });
-
-    if (activeCatchups.length > 0) {
-      const head = activeCatchups[0];
-      const chosen = poolById.get(head.agent_id);
-      head.remaining = Number(head.remaining) - 1;
-      state.devDeliveries[chosen.id] = (state.devDeliveries[chosen.id] || 0) + 1;
-      state.devCatchup = (state.devCatchup || []).filter(
-        (c: any) => !(c.scope_key === scopeKey && Number(c.remaining) <= 0),
-      );
-      const stillHasCatchup = (state.devCatchup || []).some(
-        (c: any) => c.scope_key === scopeKey && Number(c.remaining) > 0,
-      );
-      return {
-        selected: chosen,
-        nextCursor: stillHasCatchup ? (cursorId || null) : null,
-        nextUsed: stillHasCatchup ? used : 0,
-      };
-    }
-
-    const activeCursor = cursorId ? sorted.find((a) => a.id === cursorId) : undefined;
+    const activeCursor = cursorId ? sorted.find((a: any) => a.id === cursorId) : undefined;
     if (used < cleanBatch && activeCursor) {
       state.devDeliveries[activeCursor.id] = (state.devDeliveries[activeCursor.id] || 0) + 1;
       return { selected: activeCursor, nextCursor: activeCursor.id, nextUsed: used + 1 };
@@ -362,7 +222,7 @@ function devApiPlugin() {
     const cursorRef = cursorId ? state.devAgents.find((a: any) => a.id === cursorId) : undefined;
     let chosen = sorted[0];
     if (cursorRef) {
-      const after = sorted.find((a) =>
+      const after = sorted.find((a: any) =>
         reverse
           ? a.position < cursorRef.position || (a.position === cursorRef.position && String(a.id) < String(cursorRef.id))
           : a.position > cursorRef.position || (a.position === cursorRef.position && String(a.id) > String(cursorRef.id)),
@@ -577,7 +437,6 @@ function devApiPlugin() {
           state.generalCursorAgent = null;
           state.generalUsed = 0;
           state.devDeliveries = {};
-          state.devCatchup = [];
           state.devTeams.forEach((t: any) => { t.cursorAgent = null; t.used = 0; });
           persistState();
           res.end(JSON.stringify({ ok: true }));
@@ -611,19 +470,19 @@ function devApiPlugin() {
             return;
           }
 
-          const buildDevOrder = (rows: any[]) => {
+          const buildDevScopeRows = (rows: any[]) => {
             const map = new Map<string, string[]>();
             const sorted = [...rows]
-              .filter((r) => !r.deleted && r.active)
-              .sort((a, b) => (a.position - b.position) || String(a.id).localeCompare(String(b.id)));
+              .filter((r: any) => !r.deleted)
+              .sort((a: any, b: any) => (a.position - b.position) || String(a.id).localeCompare(String(b.id)));
             for (const r of sorted) {
               const key = r.team_id || '__general__';
               if (!map.has(key)) map.set(key, []);
               map.get(key)!.push(r.id);
             }
-            return new Map([...map.entries()].map(([k, ids]) => [k, ids.join(',')]));
+            return map;
           };
-          const beforeOrder = buildDevOrder(state.devAgents);
+          const beforeScopeRows = buildDevScopeRows(state.devAgents);
 
           const teamIdMap = new Map<string, string>();
           const seenSlugs = new Set<string>();
@@ -700,10 +559,20 @@ function devApiPlugin() {
             });
           }
 
-          newAgents.sort((a, b) => (a.position - b.position) || String(a.id).localeCompare(String(b.id)));
-          const afterOrder = buildDevOrder(newAgents);
-          const generalChanged = (beforeOrder.get('__general__') || '') !== (afterOrder.get('__general__') || '');
-          if (generalChanged) {
+          newAgents.sort((a: any, b: any) => (a.position - b.position) || String(a.id).localeCompare(String(b.id)));
+          const afterScopeRows = buildDevScopeRows(newAgents);
+          const scopeReorderedOrCursorMoved = (scopeKey: string, currentCursor: string | null | undefined) => {
+            const prevIds = beforeScopeRows.get(scopeKey) || [];
+            const nextIds = afterScopeRows.get(scopeKey) || [];
+            const prevSet = new Set(prevIds);
+            const nextSet = new Set(nextIds);
+            if (currentCursor && !nextSet.has(currentCursor)) return true;
+            const prevKept = prevIds.filter((id: string) => nextSet.has(id)).join(',');
+            const nextKept = nextIds.filter((id: string) => prevSet.has(id)).join(',');
+            return prevKept !== nextKept;
+          };
+
+          if (scopeReorderedOrCursorMoved('__general__', state.generalCursorAgent)) {
             state.generalCursorAgent = null;
             state.generalUsed = 0;
           }
@@ -712,78 +581,18 @@ function devApiPlugin() {
             const isMirrored = t.sync_mode === 'general_same' || t.sync_mode === 'general_reverse';
             if (
               normalizeSync(prevT?.sync_mode) !== t.sync_mode ||
-              (isMirrored ? generalChanged : (beforeOrder.get(t.id) || '') !== (afterOrder.get(t.id) || ''))
+              (isMirrored
+                ? scopeReorderedOrCursorMoved('__general__', t.cursorAgent)
+                : scopeReorderedOrCursorMoved(t.id, t.cursorAgent))
             ) {
               t.cursorAgent = null;
               t.used = 0;
             }
           }
 
-          const prevAgentsMap = new Map(state.devAgents.filter((a: any) => !a.deleted).map((a: any) => [a.id, a]));
-          const prevCatchupMap = new Map(
-            (state.devCatchup || []).map((c: any) => [`${c.scope_key}:${c.agent_id}`, c]),
-          );
-          ensureTodayCounters();
-          const nextCatchup: Array<{ scope_key: string; agent_id: string; remaining: number; created_at: number }> = [];
-          const devScopes = [
-            {
-              scopeKey: '__general__',
-              batchSize: nextBatch,
-              pool: newAgents.filter((a: any) => a.active === 1 && !a.team_id),
-              isMirrored: false,
-            },
-            ...newTeams.map((t: any) => {
-              const isMirrored = t.sync_mode === 'general_same' || t.sync_mode === 'general_reverse';
-              return {
-                scopeKey: t.id,
-                batchSize: Number(t.batch_size || 1),
-                pool: t.active
-                  ? newAgents.filter((a: any) => a.active === 1 && (isMirrored ? !a.team_id : a.team_id === t.id))
-                  : [],
-                isMirrored,
-              };
-            }),
-          ];
-          let seq = Date.now();
-          for (const sc of devScopes) {
-            if (sc.pool.length < 2) continue;
-            for (const a of sc.pool) {
-              const aToday = Number(state.devDeliveries[a.id] || 0);
-              let maxOther = 0;
-              for (const b of sc.pool) {
-                if (b.id !== a.id) {
-                  const bt = Number(state.devDeliveries[b.id] || 0);
-                  if (bt > maxOther) maxOther = bt;
-                }
-              }
-              const gap = Math.max(0, maxOther - aToday);
-              if (gap <= 0) continue;
-              const prevA: any = prevAgentsMap.get(a.id);
-              const prevScopeKey = prevA ? (prevA.team_id || '__general__') : null;
-              const enteredScope =
-                !prevA ||
-                prevA.active === 0 ||
-                (!sc.isMirrored && prevScopeKey !== sc.scopeKey) ||
-                (sc.isMirrored && !!prevA.team_id);
-              const prevC: any = prevCatchupMap.get(`${sc.scopeKey}:${a.id}`);
-              let remaining = 0;
-              let createdAt = seq++;
-              if (enteredScope) {
-                remaining = Math.min(gap, sc.batchSize);
-              } else if (prevC && Number(prevC.remaining) > 0) {
-                remaining = Math.min(Number(prevC.remaining), gap, sc.batchSize);
-                createdAt = Number(prevC.created_at || createdAt);
-              }
-              if (remaining > 0) {
-                nextCatchup.push({ scope_key: sc.scopeKey, agent_id: a.id, remaining, created_at: createdAt });
-              }
-            }
-          }
-
           state.batchSize = nextBatch;
           state.devTeams = newTeams;
           state.devAgents = newAgents;
-          state.devCatchup = nextCatchup;
           persistState();
           res.end(JSON.stringify({
             ok: true,
@@ -869,6 +678,28 @@ function devApiPlugin() {
           }
         }
 
+        const resetScopeCursorIfAgentLeft = (teamId: string | null, agentId: string) => {
+          if (!teamId) {
+            if (state.generalCursorAgent === agentId) {
+              state.generalCursorAgent = null;
+              state.generalUsed = 0;
+            }
+            state.devTeams.forEach((t: any) => {
+              const sm = normalizeSync(t.sync_mode);
+              if ((sm === 'general_same' || sm === 'general_reverse') && t.cursorAgent === agentId) {
+                t.cursorAgent = null;
+                t.used = 0;
+              }
+            });
+          } else {
+            const tm = state.devTeams.find((t: any) => t.id === teamId);
+            if (tm && tm.cursorAgent === agentId) {
+              tm.cursorAgent = null;
+              tm.used = 0;
+            }
+          }
+        };
+
         const resetScopeCursor = (teamId: string | null) => {
           if (!teamId) {
             state.generalCursorAgent = null;
@@ -889,52 +720,6 @@ function devApiPlugin() {
           }
         };
 
-        const addCatchupForDevAgent = (agentObj: any, targetTeamId: string | null) => {
-          ensureTodayCounters();
-          state.devCatchup = (state.devCatchup || []).filter((c: any) => c.agent_id !== agentObj.id);
-          if (!agentObj.active) return;
-          const nowTs = Date.now();
-          const aToday = Number(state.devDeliveries[agentObj.id] || 0);
-          if (!targetTeamId) {
-            const others = state.devAgents.filter((a: any) => !a.deleted && a.active && !a.team_id && a.id !== agentObj.id);
-            const maxOther = others.reduce((m: number, a: any) => Math.max(m, Number(state.devDeliveries[a.id] || 0)), 0);
-            const gap = Math.max(0, maxOther - aToday);
-            if (gap > 0) {
-              state.devCatchup.push({
-                scope_key: '__general__',
-                agent_id: agentObj.id,
-                remaining: Math.min(gap, Number(state.batchSize || 1)),
-                created_at: nowTs,
-              });
-              for (const t of state.devTeams.filter((x: any) => !x.deleted && x.active)) {
-                const sm = normalizeSync(t.sync_mode);
-                if (sm === 'general_same' || sm === 'general_reverse') {
-                  state.devCatchup.push({
-                    scope_key: t.id,
-                    agent_id: agentObj.id,
-                    remaining: Math.min(gap, Number(t.batch_size || 1)),
-                    created_at: nowTs,
-                  });
-                }
-              }
-            }
-          } else {
-            const tm = state.devTeams.find((t: any) => t.id === targetTeamId && !t.deleted && t.active);
-            if (!tm) return;
-            const others = state.devAgents.filter((a: any) => !a.deleted && a.active && a.team_id === targetTeamId && a.id !== agentObj.id);
-            const maxOther = others.reduce((m: number, a: any) => Math.max(m, Number(state.devDeliveries[a.id] || 0)), 0);
-            const gap = Math.max(0, maxOther - aToday);
-            if (gap > 0) {
-              state.devCatchup.push({
-                scope_key: targetTeamId,
-                agent_id: agentObj.id,
-                remaining: Math.min(gap, Number(tm.batch_size || 1)),
-                created_at: nowTs,
-              });
-            }
-          }
-        };
-
         if (pathname === '/api/admin/agents/move' && req.method === 'POST') {
           const data = await readJson(req);
           const agent = state.devAgents.find((a: any) => a.id === data.agentId && !a.deleted);
@@ -950,10 +735,8 @@ function devApiPlugin() {
               return;
             }
             agent.team_id = nextTeam;
-            resetScopeCursor(prevTeam);
             if (nextTeam !== prevTeam) {
-              resetScopeCursor(nextTeam);
-              addCatchupForDevAgent(agent, nextTeam);
+              resetScopeCursorIfAgentLeft(prevTeam, agent.id);
             }
           }
           persistState();
@@ -986,8 +769,6 @@ function devApiPlugin() {
             team_id: targetTeam,
           };
           state.devAgents.push(createdAgent);
-          resetScopeCursor(targetTeam);
-          addCatchupForDevAgent(createdAgent, targetTeam);
           persistState();
           res.end(JSON.stringify({ ok: true }));
           return;
@@ -1004,7 +785,6 @@ function devApiPlugin() {
           if (req.method === 'DELETE') {
             agent.deleted = 1;
             agent.active = 0;
-            state.devCatchup = (state.devCatchup || []).filter((c: any) => c.agent_id !== id);
             persistState();
             res.end(JSON.stringify({ ok: true }));
             return;
@@ -1023,7 +803,6 @@ function devApiPlugin() {
               res.end(JSON.stringify({ error: "Esse telefone já está cadastrado nessa equipe." }));
               return;
             }
-            const prevActive = agent.active;
             const prevPos = agent.position;
             const prevTeam = agent.team_id || null;
             const nextActive = data.active ? 1 : 0;
@@ -1033,15 +812,9 @@ function devApiPlugin() {
             agent.active = nextActive;
             agent.position = nextPos;
             agent.team_id = nextTeam;
-            if (!nextActive) {
-              state.devCatchup = (state.devCatchup || []).filter((c: any) => c.agent_id !== id);
-            }
-            if (prevActive !== nextActive || prevPos !== nextPos || prevTeam !== nextTeam) {
+            if (prevPos !== nextPos || prevTeam !== nextTeam) {
               resetScopeCursor(prevTeam);
               if (nextTeam !== prevTeam) resetScopeCursor(nextTeam);
-            }
-            if (nextActive === 1 && (prevActive === 0 || prevTeam !== nextTeam)) {
-              addCatchupForDevAgent(agent, nextTeam);
             }
             persistState();
             res.end(JSON.stringify({ ok: true }));

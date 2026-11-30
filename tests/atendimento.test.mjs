@@ -24,7 +24,9 @@ const schema = (
   "\n" +
   (await readFile("migrations/0005_equalize_distribution.sql", "utf8")) +
   "\n" +
-  (await readFile("migrations/0006_ordered_round_robin.sql", "utf8"))
+  (await readFile("migrations/0006_ordered_round_robin.sql", "utf8")) +
+  "\n" +
+  (await readFile("migrations/0007_pure_round_robin.sql", "utf8"))
 ).replace(/--[^\n]*/g, "");
 const legacySchema = (
   await readFile("migrations/0001_atendimento.sql", "utf8")
@@ -800,7 +802,8 @@ test("equipe espelhada de trás pra frente (general_reverse) acompanha adições
   assert.equal((await routeScope("equipe3")).res.data.name, "Ana");
   assert.equal((await routeScope("equipe3")).res.data.name, "Carlos");
 
-  // Entra um novo número ("Daniel") apenas no Site Principal -> entra automaticamente como 1º em Equipe 3!
+  // Entra um novo número ("Daniel", position 4) no Site Principal:
+  // Cursor em Equipe 3 estava em Carlos (pos 3), então segue a vez normal (Bia -> Ana -> Daniel -> Carlos) sem furar fila
   const addDaniel = await s.admin("save", "POST", {
     batchSize: 1,
     teams: init.data.teams,
@@ -811,22 +814,25 @@ test("equipe espelhada de trás pra frente (general_reverse) acompanha adições
   });
   assert.equal(addDaniel.status, 200);
   assert.equal((await s.call("team?slug=equipe3")).data.agentCount, 4);
+  assert.equal((await routeScope("equipe3")).res.data.name, "Bia");
+  assert.equal((await routeScope("equipe3")).res.data.name, "Ana");
   assert.equal((await routeScope("equipe3")).res.data.name, "Daniel");
+  assert.equal((await routeScope("equipe3")).res.data.name, "Carlos");
 
-  // Pausar "Carlos" no Site Principal -> pausa automaticamente em Equipe 3 também (pula Carlos -> Bia)!
-  const danielPausado = addDaniel.data.agents.map((a) =>
+  // Pausar "Carlos" no Site Principal -> mantendo cursor em Carlos, Equipe 3 segue Bia -> Ana -> Daniel!
+  const carlosPausado = addDaniel.data.agents.map((a) =>
     a.name === "Carlos" ? { ...a, active: false } : a,
   );
   const pauseRes = await s.admin("save", "POST", {
     batchSize: 1,
     teams: addDaniel.data.teams,
-    agents: danielPausado,
+    agents: carlosPausado,
   });
   assert.equal(pauseRes.status, 200);
   assert.equal((await s.call("team?slug=equipe3")).data.agentCount, 3);
-  assert.equal((await routeScope("equipe3")).res.data.name, "Daniel");
   assert.equal((await routeScope("equipe3")).res.data.name, "Bia");
   assert.equal((await routeScope("equipe3")).res.data.name, "Ana");
+  assert.equal((await routeScope("equipe3")).res.data.name, "Daniel");
 });
 
 test("banco existente (0001+0002+0003) com equipe3 já criada migra automaticamente para general_reverse via ensureSchema", async (t) => {
@@ -860,7 +866,7 @@ test("banco existente (0001+0002+0003) com equipe3 já criada migra automaticame
   assert.equal(r.data.name, "Ultimo");
 });
 
-test("número novo ou reativado recebe até 1 lote inicial primeiro e depois a firma distribui em ordem igual (1 -> 2 -> 3...)", async (t) => {
+test("número novo ou reativado aguarda a vez normal no rodízio sem receber enxurrada (1 -> 2 -> 3...)", async (t) => {
   const s = await setup(t);
   await s.admin("config", "PUT", { batchSize: 5 });
   const a1 = await s.add("At1", "11999990001");
@@ -870,7 +876,7 @@ test("número novo ou reativado recebe até 1 lote inicial primeiro e depois a f
   const a5 = await s.add("At5", "11999990005");
   const a6 = await s.add("At6", "11999990006");
 
-  // Simula 1..6 já com 25 fichas cada hoje no banco (sem catch-up pendente)
+  // Simula 1..6 já com 25 fichas cada hoje no banco; cursor atual está no fim de At2 (2/5)
   const now = Date.now();
   for (const agent of [a1, a2, a3, a4, a5, a6]) {
     for (let i = 0; i < 25; i++) {
@@ -880,45 +886,38 @@ test("número novo ou reativado recebe até 1 lote inicial primeiro e depois a f
     }
   }
 
-  // Adiciona #7 no meio do dia (com 0 fichas enquanto 1..6 têm 25)
+  // Roda lote de At1 (5x) e parte do lote de At2 (2x)
+  for (let i = 0; i < 5; i++) assert.equal((await s.route(await s.visitor())).data.name, "At1");
+  for (let i = 0; i < 2; i++) assert.equal((await s.route(await s.visitor())).data.name, "At2");
+
+  // Adiciona #7 no meio do dia (com 0 fichas enquanto 1..6 têm 25+)
+  // #7 NÃO fura fila nem recebe lote extra antes da hora — a fila termina At2 (3 restantes) -> At3..At6 -> At7!
   const a7 = await s.add("At7", "11999990007");
   assert.ok(a7.id);
 
-  // #7 recebe apenas 1 lote inicial (5 fichas), e NÃO 25 fichas que travariam os outros
-  for (let i = 0; i < 5; i++) {
-    const c = await s.visitor();
-    const r = await s.route(c);
-    assert.equal(r.status, 200);
-    assert.equal(r.data.name, "At7");
-  }
-
-  // Assim que #7 termina o lote inicial, a firma inicia em ordem igual: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 1
-  const expectedCycle = ["At1", "At2", "At3", "At4", "At5", "At6", "At7", "At1"];
-  for (const expectedName of expectedCycle) {
+  for (let i = 0; i < 3; i++) assert.equal((await s.route(await s.visitor())).data.name, "At2");
+  for (const expectedName of ["At3", "At4", "At5", "At6", "At7", "At1"]) {
     for (let k = 0; k < 5; k++) {
-      const c = await s.visitor();
-      const r = await s.route(c);
+      const r = await s.route(await s.visitor());
       assert.equal(r.status, 200);
       assert.equal(r.data.name, expectedName);
     }
   }
 
-  // Pausa At2, avança mais 10 fichas, e reativa At2 (atrasado no dia): recebe 1 lote inicial (5) e retoma de At1
+  // Pausa At2 enquanto está no lote de At1, avança At3 (5x), depois reativa At2 (atrasado no dia):
+  // At2 NÃO pula na frente de At4..At7; espera o ciclo voltar para At2!
   await s.admin("agents/" + a2.id, "PUT", { ...a2, active: false });
-  for (let i = 0; i < 10; i++) {
-    const c = await s.visitor();
-    await s.route(c);
-  }
+  for (let i = 0; i < 5; i++) assert.equal((await s.route(await s.visitor())).data.name, "At3");
   await s.admin("agents/" + a2.id, "PUT", { ...a2, active: true });
 
-  for (let i = 0; i < 5; i++) {
-    const c = await s.visitor();
-    assert.equal((await s.route(c)).data.name, "At2");
+  for (const expectedName of ["At4", "At5", "At6", "At7", "At1", "At2"]) {
+    for (let k = 0; k < 5; k++) {
+      assert.equal((await s.route(await s.visitor())).data.name, expectedName);
+    }
   }
-  assert.equal((await s.route(await s.visitor())).data.name, "At1");
 });
 
-test("cada firma (Site Principal, Equipe 3 invertida e link direto) mantém ordem independente sem pular ou cortar lote", async (t) => {
+test("cada firma (Site Principal, Equipe 3 invertida e link direto) mantém ordem contínua independente sem enxurrada", async (t) => {
   const s = await setup(t);
   const init = await s.admin("save", "POST", {
     batchSize: 3,
@@ -942,7 +941,7 @@ test("cada firma (Site Principal, Equipe 3 invertida e link direto) mantém orde
     });
   };
 
-  // Cliques extras diretos em /atendimento1 para Ana (5 fichas extras) não podem fazer Ana ser pulada no Site Principal
+  // Cliques extras diretos em /atendimento1 para Ana (5 fichas extras) não pulam Ana no Site Principal
   for (let i = 0; i < 5; i++) {
     const c = await s.visitor();
     const r = await s.call("route", {
@@ -954,13 +953,16 @@ test("cada firma (Site Principal, Equipe 3 invertida e link direto) mantém orde
     assert.equal(r.data.name, "Ana");
   }
 
-  // Site Principal segue estritamente 3x Ana -> 3x Bia; Equipe 3 segue estritamente 3x Bia -> 3x Ana
+  // Site Principal segue 3x Ana -> 1x Bia (no meio do lote); Equipe 3 segue 3x Bia -> 1x Ana (no meio do lote)
   for (let i = 0; i < 3; i++) assert.equal((await routeScope(null)).data.name, "Ana");
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Bia");
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope(null)).data.name, "Bia");
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Ana");
+  assert.equal((await routeScope(null)).data.name, "Bia");
 
-  // Reativa Carlos (0 fichas hoje): tanto no Site Principal quanto na Equipe 3 recebe seu lote inicial de 3
+  for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Bia");
+  assert.equal((await routeScope("equipe3")).data.name, "Ana");
+
+  // Reativa Carlos (pos 3, 0 fichas hoje): tanto no Site Principal quanto na Equipe 3 NÃO recebe enxurrada!
+  // Site Principal completa os 2 restantes de Bia, depois passa para Carlos -> Ana
+  // Equipe 3 completa os 2 restantes de Ana, depois passa para Carlos -> Bia -> Ana
   const carlosReactivated = init.data.agents.map((a) =>
     a.name === "Carlos" ? { ...a, active: true } : a,
   );
@@ -969,29 +971,30 @@ test("cada firma (Site Principal, Equipe 3 invertida e link direto) mantém orde
     200,
   );
 
+  assert.equal((await routeScope(null)).data.name, "Bia");
+  assert.equal((await routeScope(null)).data.name, "Bia");
   for (let i = 0; i < 3; i++) assert.equal((await routeScope(null)).data.name, "Carlos");
-  // Após lote inicial no Site Principal, volta para 1º (Ana -> Bia -> Carlos)
   for (let i = 0; i < 3; i++) assert.equal((await routeScope(null)).data.name, "Ana");
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope(null)).data.name, "Bia");
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope(null)).data.name, "Carlos");
 
-  // Na Equipe 3 (invertida), Carlos recebe seu lote inicial (3) e em seguida retoma do 1º invertido (Carlos -> Bia -> Ana)
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Carlos");
+  assert.equal((await routeScope("equipe3")).data.name, "Ana");
+  assert.equal((await routeScope("equipe3")).data.name, "Ana");
   for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Carlos");
   for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Bia");
-  for (let i = 0; i < 3; i++) assert.equal((await routeScope("equipe3")).data.name, "Ana");
 });
 
-test("bancos existentes (0001..0004 e 0001..0005) atualizam via ensureSchema para 0006 sem travar ordem", async (t) => {
-  for (const include0005 of [false, true]) {
+test("bancos existentes (0001..0004, 0001..0005 e 0001..0006) atualizam via ensureSchema para 0007 sem catchup", async (t) => {
+  for (const level of ["0004", "0005", "0006"]) {
     const parts = [
       await readFile("migrations/0001_atendimento.sql", "utf8"),
       await readFile("migrations/0002_equipes.sql", "utf8"),
       await readFile("migrations/0003_multi_equipe_phone.sql", "utf8"),
       await readFile("migrations/0004_team_sync_mode.sql", "utf8"),
     ];
-    if (include0005) {
+    if (level === "0005" || level === "0006") {
       parts.push(await readFile("migrations/0005_equalize_distribution.sql", "utf8"));
+    }
+    if (level === "0006") {
+      parts.push(await readFile("migrations/0006_ordered_round_robin.sql", "utf8"));
     }
     const oldSchema = parts.join("\n").replace(/--[^\n]*/g, "");
     const s = await setup(t, oldSchema);
@@ -999,7 +1002,15 @@ test("bancos existentes (0001..0004 e 0001..0005) atualizam via ensureSchema par
     const a1 = await s.add("Ana", "11999990001");
     const a2 = await s.add("Bia", "11999990002");
 
-    // Simula Ana=10 e Bia=0 hoje direto no banco (sem agent_catchup)
+    // Se houver linha residual em agent_catchup na 0006, ensureSchema limpa tudo e atualiza route_assign
+    if (level === "0006") {
+      await s.db
+        .prepare("INSERT OR REPLACE INTO agent_catchup(scope_key,agent_id,remaining,created_at) VALUES('__general__',?,10,?)")
+        .bind(a2.id, Date.now())
+        .run();
+    }
+
+    // Simula Ana=10 e Bia=0 hoje direto no banco
     const now = Date.now();
     for (let i = 0; i < 10; i++) {
       const vid = crypto.randomUUID();
@@ -1007,7 +1018,7 @@ test("bancos existentes (0001..0004 e 0001..0005) atualizam via ensureSchema par
       await s.db.prepare("INSERT INTO deliveries(id,visitor_id,agent_id,created_at,first_delivery) VALUES(?,?,?,?,1)").bind(crypto.randomUUID(), vid, a1.id, now).run();
     }
 
-    // ensureSchema cria agent_catchup e atualiza route_assign para seguir ordem estrita 2x Ana -> 2x Bia
+    // Ordem contínua sem catchup: 2x Ana -> 2x Bia
     const seq = [];
     for (let i = 0; i < 4; i++) {
       const c = await s.visitor();
@@ -1019,7 +1030,7 @@ test("bancos existentes (0001..0004 e 0001..0005) atualizam via ensureSchema par
   }
 });
 
-test("rodízio 10 em 10 dá no máximo 1 lote (10) ao número novo mesmo com diferença maior (15) e segue 1 -> 2 -> 3", async (t) => {
+test("rodízio 10 em 10 mantém ordem contínua sem enxurrada quando entra número novo após diferença no dia", async (t) => {
   const s = await setup(t);
   await s.admin("config", "PUT", { batchSize: 10 });
   const a1 = await s.add("Ana", "11999990001");
@@ -1041,7 +1052,7 @@ test("rodízio 10 em 10 dá no máximo 1 lote (10) ao número novo mesmo com dif
     }
   }
 
-  // Adiciona Carlos com 0 fichas hoje (diferença de 15 > lote 10)
+  // Adiciona Carlos com 0 fichas hoje (diferença de 15 > lote 10) -> ele aguarda o fim da fila (Ana -> Bia -> Carlos)
   const carlos = await s.add("Carlos", "11999990003");
   const routeScope = async (teamSlug) => {
     const c = await s.visitor();
@@ -1052,14 +1063,6 @@ test("rodízio 10 em 10 dá no máximo 1 lote (10) ao número novo mesmo com dif
     });
   };
 
-  // No Site Principal: Carlos recebe 1 lote inicial (10), e NÃO 15
-  for (let i = 0; i < 10; i++) {
-    const res = await routeScope(null);
-    assert.equal(res.status, 200);
-    assert.equal(res.data.name, "Carlos");
-  }
-
-  // Assim que Carlos completa 10, Site Principal segue estritamente 10 -> 10 -> 10 em ordem: Ana -> Bia -> Carlos
   for (let i = 0; i < 10; i++) assert.equal((await routeScope(null)).data.name, "Ana");
   for (let i = 0; i < 10; i++) assert.equal((await routeScope(null)).data.name, "Bia");
   for (let i = 0; i < 10; i++) assert.equal((await routeScope(null)).data.name, "Carlos");
@@ -1067,7 +1070,7 @@ test("rodízio 10 em 10 dá no máximo 1 lote (10) ao número novo mesmo com dif
   const stats = (await s.admin("stats?period=today")).data;
   assert.equal(stats.agents.find((x) => x.id === a1.id).deliveries, 25);
   assert.equal(stats.agents.find((x) => x.id === a2.id).deliveries, 25);
-  assert.equal(stats.agents.find((x) => x.id === carlos.id).deliveries, 20);
+  assert.equal(stats.agents.find((x) => x.id === carlos.id).deliveries, 10);
 });
 
 test("sessão persistente via cookie HttpOnly (30 dias), proteção cross-site e logout revogando cookie", async (t) => {
@@ -1128,7 +1131,7 @@ test("sessão persistente via cookie HttpOnly (30 dias), proteção cross-site e
   assert.equal(afterLogoutRes.status, 401);
 });
 
-test("/api/admin/stats retorna queues em tempo real (chegando agora, próximo, progresso 10 em 10, entrada inicial e equipe3 invertida)", async (t) => {
+test("/api/admin/stats retorna queues em tempo real sem catchup (chegando agora, próximo, progresso 10 em 10 e equipe3 invertida)", async (t) => {
   const s = await setup(t);
   await s.admin("config", "PUT", { batchSize: 10 });
   const a1 = await s.add("Ana", "11999990001");
@@ -1177,18 +1180,19 @@ test("/api/admin/stats retorna queues em tempo real (chegando agora, próximo, p
   assert.equal(st.queues.general.receivingNow.equalizing, false);
   assert.equal(st.queues.general.nextUp.id, a1.id);
 
-  // Adiciona Carlos com 0 fichas enquanto Ana=10, Bia=0 -> Carlos entra com 1 lote inicial (10) e em seguida volta para Ana (1º) no Geral
+  // Adiciona Carlos com 0 fichas enquanto Ana=10, Bia=0 -> rodízio NÃO interrompe nem dá catchup:
+  // Geral continua com Bia na vez (0/10) e próximo passa a ser Carlos!
   const carlos = await s.add("Carlos", "11999990003");
   st = (await s.admin("stats?period=today")).data;
-  assert.equal(st.queues.general.receivingNow.id, carlos.id);
-  assert.equal(st.queues.general.receivingNow.equalizing, true);
-  assert.equal(st.queues.general.receivingNow.missingToEqualize, 10);
-  assert.equal(st.queues.general.nextUp.id, a1.id);
+  assert.equal(st.queues.general.receivingNow.id, a2.id);
+  assert.equal(st.queues.general.receivingNow.equalizing, false);
+  assert.equal(st.queues.general.receivingNow.missingToEqualize, 0);
+  assert.equal(st.queues.general.nextUp.id, carlos.id);
 
-  // Na Equipe 3 (invertida), Carlos entra na entrada inicial (10) e o próximo diferente na fila é Bia (2º na ordem invertida após Carlos)
+  // Na Equipe 3 (invertida), ordem invertida agora é Carlos -> Bia -> Ana; cursor inicial (NULL) começa em Carlos (1º invertido) sem equalizing
   assert.equal(st.queues.teams[t3.id].receivingNow.id, carlos.id);
-  assert.equal(st.queues.teams[t3.id].receivingNow.equalizing, true);
-  assert.equal(st.queues.teams[t3.id].receivingNow.missingToEqualize, 10);
+  assert.equal(st.queues.teams[t3.id].receivingNow.equalizing, false);
+  assert.equal(st.queues.teams[t3.id].receivingNow.missingToEqualize, 0);
   assert.equal(st.queues.teams[t3.id].nextUp.id, a2.id);
 });
 

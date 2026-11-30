@@ -57,6 +57,8 @@ test("simulação passa para /contato sem colocar a mensagem ou valores na URL",
   assert.equal(s.api.handoffMessage(), message);
   const [first, duplicate] = await Promise.all([s.api.assignAttendant(), s.api.assignAttendant()]);
   assert.equal(first.href, duplicate.href);
+  assert.equal(first.appHref, duplicate.appHref);
+  assert.ok(first.appHref.startsWith("whatsapp://send?phone=5511999991111&text="));
   assert.equal(new URL(first.href).searchParams.get("text"), message);
   assert.equal(s.calls.filter(c => c.url === "/api/route").length, 1);
   assert.equal(JSON.parse(s.calls.find(c => c.url === "/api/route").options.body).handoffId, target.searchParams.get("atendimento"));

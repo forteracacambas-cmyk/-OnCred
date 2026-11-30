@@ -227,11 +227,18 @@ export default function AttendantPanel() {
     [refreshingStats, setRefreshingStats] = useState(false),
     [lastStatsAt, setLastStatsAt] = useState<number | null>(null);
 
-  // Agent form state
+  // Team navigation & drawer state
+  const [activeTeamTab, setActiveTeamTab] = useState<string>("all");
+  const [teamEditorOpen, setTeamEditorOpen] = useState(false);
+
+  // Per-team quick-add draft map keyed by "__general__" or team id
+  const [quickAddDrafts, setQuickAddDrafts] = useState<Record<string, { name: string; phone: string }>>({});
+
+  // Inline agent edit state
   const [editing, setEditing] = useState<Agent | null>(null),
-    [name, setName] = useState(""),
-    [phone, setPhone] = useState(""),
-    [agentTeamId, setAgentTeamId] = useState<string>("");
+    [editName, setEditName] = useState(""),
+    [editPhone, setEditPhone] = useState(""),
+    [editTeamId, setEditTeamId] = useState<string>("");
 
   // Team form state
   const [editingTeam, setEditingTeam] = useState<Team | null>(null),
@@ -477,6 +484,14 @@ export default function AttendantPanel() {
     };
   }, [authed, autoRefresh, refreshLiveStats]);
 
+  // Keep activeTeamTab valid if a team is deleted
+  useEffect(() => {
+    if (activeTeamTab === "all" || activeTeamTab === "__general__") return;
+    if (!teams.some((t) => t.id === activeTeamTab)) {
+      setActiveTeamTab("all");
+    }
+  }, [teams, activeTeamTab]);
+
   const run = async (fn: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -491,11 +506,11 @@ export default function AttendantPanel() {
     }
   };
 
-  const reset = () => {
+  const resetEditAgent = () => {
     setEditing(null);
-    setName("");
-    setPhone("");
-    setAgentTeamId("");
+    setEditName("");
+    setEditPhone("");
+    setEditTeamId("");
   };
 
   const resetTeamForm = () => {
@@ -505,61 +520,100 @@ export default function AttendantPanel() {
     setTeamSlugTouched(false);
     setTeamBatch(1);
     setTeamSyncMode("independent");
+    setTeamEditorOpen(false);
   };
 
-  // --- Ações em Rascunho (exigem clicar em "Salvar alterações" para ir online) ---
+  const startQuickEdit = (a: Agent) => {
+    setEditing(a);
+    setEditName(a.name);
+    setEditPhone(a.phone);
+    setEditTeamId(a.team_id || "");
+  };
 
-  const stageSaveAgent = () => {
+  const stageSaveEditedAgent = () => {
+    if (!editing) return;
     setError("");
     setNotice("");
     try {
-      const cleanName = String(name || "").trim();
+      const cleanName = String(editName || "").trim();
       if (!cleanName || cleanName.length > 80) {
         throw new Error("Informe um nome de até 80 caracteres.");
       }
-      const normalizedPhone = normalizePhoneClient(phone);
-      const targetTeam = agentTeamId || null;
+      const normalizedPhone = normalizePhoneClient(editPhone);
+      const targetTeam = editTeamId || null;
       const duplicate = agents.find(
         (a) =>
           a.phone === normalizedPhone &&
           (a.team_id || null) === targetTeam &&
-          (!editing || a.id !== editing.id),
+          a.id !== editing.id,
       );
       if (duplicate) {
         const scopeLabel = targetTeam
           ? teams.find((t) => t.id === targetTeam)?.name || "mesma equipe"
           : "Site Principal";
         throw new Error(
-          `Esse telefone já está cadastrado em "${scopeLabel}" (${duplicate.name}). Você pode usar o mesmo número em outra equipe ou duplicar a coluna.`,
+          `Esse telefone já está cadastrado em "${scopeLabel}" (${duplicate.name}).`,
         );
       }
-      if (editing) {
-        setAgents((prev) =>
-          prev.map((a) =>
-            a.id === editing.id
-              ? { ...a, name: cleanName, phone: normalizedPhone, team_id: targetTeam }
-              : a,
-          ),
-        );
-        setNotice(`Atendente "${cleanName}" atualizado no rascunho. Clique em "Salvar alterações" para publicar online.`);
-      } else {
-        const nextPos = agents.reduce((m, a) => Math.max(m, a.position || 0), 0) + 1;
-        const tempId = "temp-agent-" + crypto.randomUUID();
-        setAgents((prev) => [
-          ...prev,
-          {
-            id: tempId,
-            name: cleanName,
-            phone: normalizedPhone,
-            position: nextPos,
-            active: 1,
-            deleted: 0,
-            team_id: targetTeam,
-          },
-        ]);
-        setNotice(`Atendente "${cleanName}" adicionado! Clique em "Salvar alterações" para publicar online.`);
+      setAgents((prev) =>
+        prev.map((a) =>
+          a.id === editing.id
+            ? { ...a, name: cleanName, phone: normalizedPhone, team_id: targetTeam }
+            : a,
+        ),
+      );
+      setNotice(`Atendente "${cleanName}" atualizado no rascunho. Clique em "Salvar alterações" para publicar online.`);
+      resetEditAgent();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const stageQuickAddAgent = (scopeKey: string, targetTeamId: string | null) => {
+    setError("");
+    setNotice("");
+    try {
+      const draft = quickAddDrafts[scopeKey] || { name: "", phone: "" };
+      const cleanName = String(draft.name || "").trim();
+      if (!cleanName || cleanName.length > 80) {
+        throw new Error("Informe um nome de até 80 caracteres.");
       }
-      reset();
+      const normalizedPhone = normalizePhoneClient(draft.phone);
+      const duplicate = agents.find(
+        (a) => a.phone === normalizedPhone && (a.team_id || null) === targetTeamId,
+      );
+      if (duplicate) {
+        const scopeLabel = targetTeamId
+          ? teams.find((t) => t.id === targetTeamId)?.name || "mesma equipe"
+          : "Site Principal (/)";
+        throw new Error(
+          `Esse telefone já está cadastrado em "${scopeLabel}" (${duplicate.name}).`,
+        );
+      }
+      const nextPos = agents.reduce((m, a) => Math.max(m, a.position || 0), 0) + 1;
+      const tempId = "temp-agent-" + crypto.randomUUID();
+      setAgents((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          name: cleanName,
+          phone: normalizedPhone,
+          position: nextPos,
+          active: 1,
+          deleted: 0,
+          team_id: targetTeamId,
+        },
+      ]);
+      setQuickAddDrafts((prev) => ({
+        ...prev,
+        [scopeKey]: { name: "", phone: "" },
+      }));
+      const targetName = targetTeamId
+        ? teams.find((t) => t.id === targetTeamId)?.name || "equipe"
+        : "Site Principal (/)";
+      setNotice(
+        `Atendente "${cleanName}" adicionado em ${targetName}! Clique em "Salvar alterações" para publicar online.`,
+      );
     } catch (e: any) {
       setError(e.message);
     }
@@ -627,9 +681,10 @@ export default function AttendantPanel() {
             created_at: Date.now(),
           },
         ]);
+        setActiveTeamTab(tempTeamId);
         setNotice(
           teamSyncMode === "independent"
-            ? `Equipe "${cleanName}" criada (/${slugToUse})! Arraste pelo menos 1 número para ela e clique em "Salvar alterações" para ficar online.`
+            ? `Equipe "${cleanName}" criada (/${slugToUse})! Adicione os atendentes dela e clique em "Salvar alterações" para ficar online.`
             : `Equipe "${cleanName}" criada (/${slugToUse}) espelhando o Site Principal! Clique em "Salvar alterações" para ficar online.`,
         );
       }
@@ -653,7 +708,7 @@ export default function AttendantPanel() {
       const destTeam = teams.find((t) => t.id === targetTeamId);
       if (destTeam && (destTeam.sync_mode === "general_same" || destTeam.sync_mode === "general_reverse")) {
         setError(
-          `A equipe "${destTeam.name}" espelha o Site Principal automaticamente — arraste, pause ou adicione no Site Principal e ela acompanha.`,
+          `A equipe "${destTeam.name}" espelha o Site Principal automaticamente — gerencie os números no Site Principal.`,
         );
         return;
       }
@@ -672,15 +727,14 @@ export default function AttendantPanel() {
       if (phoneConflict) {
         const destName = targetTeamId
           ? teams.find((t) => t.id === targetTeamId)?.name || "essa equipe"
-          : "Site Principal (Geral)";
+          : "Site Principal (/)";
         setError(
-          `O número ${formatDisplayPhone(moving.phone)} já está em "${destName}". Para usar o mesmo WhatsApp nos dois links, mantenha uma cópia em cada coluna.`,
+          `O número ${formatDisplayPhone(moving.phone)} já está em "${destName}". Para usar o mesmo WhatsApp nos dois links, use "+ Copiar".`,
         );
         return;
       }
     }
 
-    // Sem alvo de card na mesma coluna e já sendo o último: nada muda
     const currentDestSorted = sortAgentsByPosition(
       agents.filter((a) => (a.team_id || null) === targetTeamId),
     );
@@ -701,18 +755,16 @@ export default function AttendantPanel() {
     const movedEntry: Agent = { ...moving, team_id: targetTeamId };
     updatedDest.splice(insertIdx, 0, movedEntry);
 
-    let nextPositions = new Map<string, number>();
+    const nextPositions = new Map<string, number>();
     if (isSameColumn) {
       const slots = currentDestSorted.map((a) => a.position).sort((x, y) => x - y);
       updatedDest.forEach((a, i) => {
         nextPositions.set(a.id, slots[i] ?? i + 1);
       });
     } else if (!targetAgentId) {
-      // Mover para o fim de outra coluna preserva posições dos demais e evita colisão
       const maxPos = agents.reduce((m, a) => Math.max(m, a.position || 0), 0);
       nextPositions.set(agentId, maxPos + 1);
     } else {
-      // Inserir em posição específica de outra coluna usa exatamente o pool de posições dessa coluna + o item movido
       const combinedSlots = [...currentDestSorted.map((a) => a.position), moving.position].sort(
         (x, y) => x - y,
       );
@@ -742,17 +794,13 @@ export default function AttendantPanel() {
 
     const targetName = targetTeamId
       ? teams.find((t) => t.id === targetTeamId)?.name || "equipe"
-      : "Site Principal (Geral)";
+      : "Site Principal (/)";
     const newRank = updatedDest.findIndex((a) => a.id === agentId) + 1;
-    if (isSameColumn) {
-      setNotice(
-        `Ordem em ${targetName} atualizada (${moving.name} agora é ${newRank}º). Clique em "Salvar alterações" para aplicar online.`,
-      );
-    } else {
-      setNotice(
-        `${moving.name} movido para ${targetName} (${newRank}º). Clique em "Salvar alterações" para publicar online.`,
-      );
-    }
+    setNotice(
+      isSameColumn
+        ? `Ordem em ${targetName} atualizada (${moving.name} agora é ${newRank}º). Clique em "Salvar alterações" para aplicar online.`
+        : `${moving.name} movido para ${targetName} (${newRank}º). Clique em "Salvar alterações" para publicar online.`,
+    );
   };
 
   const nudgeAgentOrder = (agentId: string, direction: -1 | 1) => {
@@ -781,7 +829,7 @@ export default function AttendantPanel() {
     setAgents(nextAgents);
     const scopeName = teamScope
       ? teams.find((t) => t.id === teamScope)?.name || "equipe"
-      : "Site Principal (Geral)";
+      : "Site Principal (/)";
     setNotice(
       `Ordem em ${scopeName} atualizada (${target.name} agora é ${swapIdx + 1}º). Clique em "Salvar alterações" para publicar online.`,
     );
@@ -801,7 +849,7 @@ export default function AttendantPanel() {
     );
     const destName = targetTeamId
       ? teams.find((t) => t.id === targetTeamId)?.name || "equipe"
-      : "Site Principal (Geral)";
+      : "Site Principal (/)";
     if (existsInTarget) {
       setError(`O número ${formatDisplayPhone(agent.phone)} já está em "${destName}".`);
       return;
@@ -819,7 +867,7 @@ export default function AttendantPanel() {
     setError("");
     setAgents((prev) => sortAgentsByPosition([...prev, cloned]));
     setNotice(
-      `${agent.name} copiado para ${destName}! Você pode mudar a ordem dele lá e clicar em "Salvar alterações" para publicar online.`,
+      `${agent.name} copiado para ${destName}! Clique em "Salvar alterações" para publicar online.`,
     );
   };
 
@@ -856,10 +904,11 @@ export default function AttendantPanel() {
     if (clonedAgents.length > 0) {
       setAgents((prev) => sortAgentsByPosition([...prev, ...clonedAgents]));
     }
+    setActiveTeamTab(newTeamId);
     setNotice(
       isMirrored
-        ? `Link espelhado "${newTeam.name}" (/${newTeam.slug}) criado! Tudo que entrar, sair ou pausar no Site Principal acompanha automaticamente aqui${syncMode === "general_reverse" ? " de trás pra frente" : ""}. Clique em "Salvar alterações" para publicar.`
-        : `Link "${newTeam.name}" (/${newTeam.slug}) duplicado com ${clonedAgents.length} número(s)! Organize a ordem com arrastar ou ↑ ↓, ajuste a URL em "Editar" se quiser e clique em "Salvar alterações".`,
+        ? `Link espelhado "${newTeam.name}" (/${newTeam.slug}) criado! Pausas e adições no Site Principal refletem aqui${syncMode === "general_reverse" ? " de trás pra frente" : ""}. Clique em "Salvar alterações" para publicar.`
+        : `Equipe "${newTeam.name}" (/${newTeam.slug}) duplicada com ${clonedAgents.length} número(s)! Clique em "Salvar alterações" para publicar.`,
     );
   };
 
@@ -869,7 +918,7 @@ export default function AttendantPanel() {
       prev.map((a) => (a.id === agent.id ? { ...a, active: a.active ? 0 : 1 } : a)),
     );
     setNotice(
-      `Status de ${agent.name} alterado no rascunho. Clique em "Salvar alterações" para publicar online.`,
+      `Status de ${agent.name} alterado no rascunho. Ao reativar, ele aguarda a vez normal no rodízio. Clique em "Salvar alterações" para publicar online.`,
     );
   };
 
@@ -882,7 +931,7 @@ export default function AttendantPanel() {
       return;
     setError("");
     setAgents((prev) => prev.filter((a) => a.id !== agent.id));
-    if (editing?.id === agent.id) reset();
+    if (editing?.id === agent.id) resetEditAgent();
     setNotice(`${agent.name} marcado para remoção. Clique em "Salvar alterações" para confirmar online.`);
   };
 
@@ -899,7 +948,7 @@ export default function AttendantPanel() {
   const deleteTeamStage = (t: Team) => {
     if (
       !confirm(
-        `Excluir a equipe "${t.name}"? Números exclusivos dela voltarão para o Site Principal; cópias que já existem no Site Principal serão apenas removidas desta equipe.`,
+        `Excluir a equipe "${t.name}"? Números exclusivos dela voltarão para o Site Principal; cópias já existentes no Site Principal serão apenas removidas desta equipe.`,
       )
     )
       return;
@@ -959,8 +1008,8 @@ export default function AttendantPanel() {
     );
     setNotice(
       nextMode === "independent"
-        ? `Equipe "${target.name}" mudou para lista própria. Arraste números para ela e clique em "Salvar alterações".`
-        : `Equipe "${target.name}" agora espelha o Site Principal (${nextMode === "general_reverse" ? "de trás pra frente" : "mesma ordem"})! Novos números e pausas no Site Principal serão refletidos automaticamente. Clique em "Salvar alterações" para aplicar online.`,
+        ? `Equipe "${target.name}" mudou para lista própria. Adicione ou mova números para ela e clique em "Salvar alterações".`
+        : `Equipe "${target.name}" agora espelha o Site Principal (${nextMode === "general_reverse" ? "de trás pra frente" : "mesma ordem"})! Clique em "Salvar alterações" para aplicar online.`,
     );
   };
 
@@ -969,7 +1018,7 @@ export default function AttendantPanel() {
     setBatch(savedSnapshot.batchSize);
     setTeams(savedSnapshot.teams);
     setAgents(savedSnapshot.agents);
-    reset();
+    resetEditAgent();
     resetTeamForm();
     setNotice("Alterações não salvas foram descartadas.");
   };
@@ -1016,10 +1065,10 @@ export default function AttendantPanel() {
       });
       if (emptyTeams.length > 0) {
         setNotice(
-          `Alterações salvas e publicadas online! Atenção: a equipe "${emptyTeams.map((t: Team) => t.name).join('", "')}" ainda está sem atendentes ativos — adicione ou ative pelo menos 1 número e salve novamente.`,
+          `Alterações salvas online! Atenção: a equipe "${emptyTeams.map((t: Team) => t.name).join('", "')}" ainda está sem atendentes ativos.`,
         );
       } else {
-        setNotice("Todas as alterações foram salvas e confirmadas ONLINE no servidor!");
+        setNotice("Todas as alterações foram salvas e confirmadas online.");
       }
     });
 
@@ -1049,7 +1098,7 @@ export default function AttendantPanel() {
     setDragOverCard(null);
   };
 
-  const handleDragOverColumn = (e: React.DragEvent, targetKey: string) => {
+  const handleDragOverWorkspace = (e: React.DragEvent, targetKey: string) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     if (dragOverCard) setDragOverCard(null);
@@ -1058,7 +1107,7 @@ export default function AttendantPanel() {
     }
   };
 
-  const handleDropOnColumn = (e: React.DragEvent, targetTeamId: string | null) => {
+  const handleDropOnWorkspace = (e: React.DragEvent, targetTeamId: string | null) => {
     e.preventDefault();
     const droppedAgentId = e.dataTransfer.getData("text/plain") || draggingAgentId;
     setDraggingAgentId(null);
@@ -1069,7 +1118,7 @@ export default function AttendantPanel() {
     }
   };
 
-  const handleDragOverCard = (e: React.DragEvent<HTMLDivElement>, targetAgentId: string) => {
+  const handleDragOverRow = (e: React.DragEvent<HTMLTableRowElement>, targetAgentId: string) => {
     e.preventDefault();
     e.stopPropagation();
     if (draggingAgentId === targetAgentId) return;
@@ -1082,8 +1131,8 @@ export default function AttendantPanel() {
     }
   };
 
-  const handleDropOnCard = (
-    e: React.DragEvent<HTMLDivElement>,
+  const handleDropOnRow = (
+    e: React.DragEvent<HTMLTableRowElement>,
     targetTeamId: string | null,
     targetAgentId: string,
   ) => {
@@ -1105,46 +1154,6 @@ export default function AttendantPanel() {
     }
   };
 
-  const renderSaveBar = (bottom = false) => (
-    <div
-      className={`panel-save-bar ${isDirty ? "is-dirty" : ""} ${bottom ? "panel-save-bar-bottom" : ""}`}
-      role="region"
-      aria-label="Publicação de alterações"
-    >
-      <div className="panel-save-status">
-        <span className="panel-save-dot" aria-hidden="true" />
-        <span>
-          {isDirty
-            ? "Você tem alterações pendentes — clique em \"Salvar alterações\" para ficar online."
-            : error
-            ? error
-            : notice
-            ? notice
-            : "Tudo salvo e online no momento."}
-        </span>
-      </div>
-      <div className="panel-save-actions">
-        {isDirty && (
-          <button type="button" disabled={busy} onClick={discardChanges}>
-            Descartar
-          </button>
-        )}
-        <button
-          type="button"
-          className={`save-online-btn ${isDirty ? "needs-save" : ""}`}
-          disabled={busy}
-          onClick={publishAllChanges}
-        >
-          {busy
-            ? "Salvando e publicando…"
-            : isDirty
-            ? "Salvar alterações (Publicar online)"
-            : "Salvar alterações"}
-        </button>
-      </div>
-    </div>
-  );
-
   const formattedLastSync = useMemo(() => {
     if (!lastStatsAt) return "";
     return new Intl.DateTimeFormat("pt-BR", {
@@ -1154,285 +1163,734 @@ export default function AttendantPanel() {
     }).format(lastStatsAt);
   }, [lastStatsAt]);
 
-  const renderLiveControls = () => (
-    <div className="panel-live-controls">
-      <button
-        type="button"
-        className="refresh-live-btn"
-        disabled={refreshingStats || busy}
-        onClick={() => refreshLiveStats(true)}
-        title="Atualizar contadores e quem está na vez agora"
-      >
-        {refreshingStats ? "Atualizando…" : "↻ Atualizar agora"}
-      </button>
-      <label className="live-toggle-label">
-        <input
-          type="checkbox"
-          checked={autoRefresh}
-          onChange={(e) => setAutoRefresh(e.target.checked)}
-        />
-        <span>Tempo real (5s)</span>
-      </label>
-      {formattedLastSync && (
-        <span className="live-updated-at">Atualizado às {formattedLastSync}</span>
-      )}
-    </div>
-  );
+  const sortedAgents = sortAgentsByPosition(agents);
+  const generalAgents = sortedAgents.filter((a) => !a.team_id);
+  const generalActiveCount = generalAgents.filter((a) => a.active).length;
+  const generalQueue: QueuePreview | undefined = stats?.queues?.general;
 
-  const renderColumnQueueStatus = (
-    queueInfo: QueuePreview | undefined,
-    isColumnUnsaved: boolean,
-  ) => {
+  const renderQueueBar = (queueInfo: QueuePreview | undefined, isUnsaved: boolean) => {
     if (!queueInfo || !queueInfo.receivingNow) return null;
     const nowInfo = queueInfo.receivingNow;
     const nextInfo = queueInfo.nextUp;
     return (
-      <div className={`team-queue-live ${nowInfo.equalizing ? "is-equalizing" : ""}`}>
-        <div className="team-queue-row">
-          <span className={`queue-pill ${nowInfo.equalizing ? "equalizing" : "now"}`}>
-            {nowInfo.equalizing ? "⚡ Entrada inicial" : "● Chegando agora"}
+      <div className="team-queue-bar">
+        <div className="team-queue-left">
+          <span className="queue-tag-now">Chegando agora</span>
+          <span className="queue-now-name">{nowInfo.name}</span>
+          <span className="queue-batch-progress">
+            {nowInfo.batchSize > 1
+              ? `Lote ${nowInfo.usedInBatch}/${nowInfo.batchSize} (${nowInfo.remainingToSwitch ?? nowInfo.batchSize} p/ trocar)`
+              : "Rodízio 1 por vez"}
           </span>
-          <strong className="queue-agent-name">{nowInfo.name}</strong>
-          <span className="queue-today-chip">Hoje: {nowInfo.todayCount}</span>
         </div>
-        <div className="team-queue-subrow">
+        <div className="team-queue-right">
+          <span>Hoje: <strong style={{ color: "#f8fafc" }}>{nowInfo.todayCount}</strong></span>
           <span>
-            {nowInfo.equalizing
-              ? `Faltam ${nowInfo.missingToEqualize} ficha(s) de entrada inicial para iniciar a ordem (1º → 2º → 3º…)`
-              : nowInfo.batchSize > 1
-              ? `Lote ${nowInfo.usedInBatch}/${nowInfo.batchSize} · faltam ${nowInfo.remainingToSwitch ?? nowInfo.batchSize} p/ trocar`
-              : "Rodízio em ordem (1 por vez)"}
-          </span>
-          <span className="queue-next-label">
+            Próximo:{" "}
             {nextInfo ? (
-              <>
-                Próximo: <strong>{nextInfo.name}</strong> (Hoje: {nextInfo.todayCount})
-              </>
+              <span className="queue-next-name">{nextInfo.name} (Hoje: {nextInfo.todayCount})</span>
             ) : (
               "Único ativo na fila"
             )}
           </span>
         </div>
-        {(isColumnUnsaved || isDirty) && (
-          <div className="queue-unsaved-hint">
-            Prévia ao vivo do que está publicado online — salve se editou a ordem.
+        {(isUnsaved || isDirty) && (
+          <div className="queue-unsaved-note">
+            Prévia ao vivo do servidor — clique em &quot;Salvar alterações&quot; para publicar o rascunho.
           </div>
         )}
       </div>
     );
   };
 
-  const renderAgentCard = (
-    a: Agent,
-    indexInColumn: number,
-    columnLength: number,
-    queueInfo?: QueuePreview,
-  ) => {
-    const counts = stats?.agents?.find((v: any) => v.id === a.id);
-    const todayTotal = counts?.today_deliveries ?? counts?.deliveries ?? 0;
-    const isReceivingNow = queueInfo?.receivingNow?.id === a.id;
-    const isNextUp = !isReceivingNow && queueInfo?.nextUp?.id === a.id;
-    const isDragging = draggingAgentId === a.id;
-    const isNewUnsaved = a.id.startsWith("temp-");
-    const shareCount = phoneScopeCounts.get(a.phone) || 1;
-    const copyTargets = [
-      ...((a.team_id || null) !== null &&
-      !agents.some((x) => !x.team_id && x.phone === a.phone)
-        ? [{ id: "__general__", label: "Site Principal (/)" }]
-        : []),
-      ...teams
-        .filter(
-          (t) =>
-            (!t.sync_mode || t.sync_mode === "independent") &&
-            t.id !== (a.team_id || null) &&
-            !agents.some((x) => x.team_id === t.id && x.phone === a.phone),
-        )
-        .map((t) => ({ id: t.id, label: `${t.name} (/${t.slug})` })),
-    ];
-    const dropIndicator =
-      dragOverCard?.id === a.id
-        ? dragOverCard.placement === "before"
-          ? "drop-before"
-          : "drop-after"
-        : "";
+  const renderTeamWorkspace = (opts: {
+    scopeKey: string;
+    teamId: string | null;
+    title: string;
+    urlPath: string;
+    fullUrl: string;
+    batchValue: number;
+    onBatchChange: (v: number) => void;
+    statusLabel: string;
+    statusClass: "online" | "pending" | "empty" | "paused";
+    syncMode: SyncMode;
+    isMirrored: boolean;
+    isTeamPaused: boolean;
+    isTeamSavedOnServer: boolean;
+    isUnsaved: boolean;
+    list: Agent[];
+    queueInfo: QueuePreview | undefined;
+    teamObj?: Team;
+  }) => {
+    const {
+      scopeKey,
+      teamId,
+      title,
+      urlPath,
+      fullUrl,
+      batchValue,
+      onBatchChange,
+      statusLabel,
+      statusClass,
+      syncMode,
+      isMirrored,
+      isTeamPaused,
+      isTeamSavedOnServer,
+      isUnsaved,
+      list,
+      queueInfo,
+      teamObj,
+    } = opts;
+    const draft = quickAddDrafts[scopeKey] || { name: "", phone: "" };
+    const isCopiedUrl = copiedLink === `ws-${scopeKey}`;
+
     return (
-      <div
-        key={a.id}
-        draggable
-        onDragStart={(e) => handleDragStart(e, a.id)}
-        onDragEnd={handleDragEnd}
-        onDragOver={(e) => handleDragOverCard(e, a.id)}
-        onDrop={(e) => handleDropOnCard(e, a.team_id || null, a.id)}
-        className={`team-agent-card ${isDragging ? "dragging" : ""} ${dropIndicator} ${isReceivingNow ? "is-receiving-now" : isNextUp ? "is-next-up" : ""}`}
-        title="Arraste para cima/baixo para mudar a ordem ou arraste para outra equipe"
+      <section
+        key={scopeKey}
+        className={`team-workspace ${isTeamPaused ? "is-paused" : ""} ${dragOverTarget === scopeKey ? "drag-over" : ""}`}
+        onDragOver={(e) => {
+          if (!isMirrored) handleDragOverWorkspace(e, scopeKey);
+        }}
+        onDragLeave={() => {
+          if (dragOverTarget === scopeKey) setDragOverTarget(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (isMirrored) {
+            setDraggingAgentId(null);
+            setDragOverTarget(null);
+            setDragOverCard(null);
+            setError(
+              `A equipe "${title}" espelha o Site Principal automaticamente — gerencie os números no Site Principal.`,
+            );
+            return;
+          }
+          handleDropOnWorkspace(e, teamId);
+        }}
       >
-        <div className="team-agent-top">
-          <div className="team-agent-info">
-            <span className="drag-grip" aria-hidden="true">⋮⋮</span>
-            <span
-              className={`agent-order-badge ${indexInColumn === 0 ? "is-first" : ""}`}
-              title={`${indexInColumn + 1}º na ordem de atendimento desta coluna`}
-            >
-              {indexInColumn + 1}º
-            </span>
-            <div>
-              <div className="team-agent-name">
-                {a.name}
-                {isReceivingNow && queueInfo?.receivingNow && (
-                  <span className={`queue-badge ${queueInfo.receivingNow.equalizing ? "equalizing" : "now"}`}>
-                    {queueInfo.receivingNow.equalizing
-                      ? `⚡ Entrada inicial (faltam ${queueInfo.receivingNow.missingToEqualize})`
-                      : queueInfo.batchSize > 1
-                      ? `● Chegando (${queueInfo.receivingNow.usedInBatch}/${queueInfo.batchSize})`
-                      : "● Chegando agora"}
-                  </span>
-                )}
-                {isNextUp && (
-                  <span className="queue-badge next">
-                    → Próximo
-                  </span>
-                )}
-                {shareCount > 1 && (
-                  <span
-                    className="shared-phone-badge"
-                    title={`Este WhatsApp está ativo em ${shareCount} links diferentes com ordens independentes`}
+        <div className="team-workspace-header">
+          <div className="team-workspace-top">
+            <div className="team-title-block">
+              <div className="team-title-line">
+                <h2>{title}</h2>
+                <span className={`team-status-text ${statusClass}`}>{statusLabel}</span>
+              </div>
+              <div className="team-url-strip">
+                <code className="team-url-code">{fullUrl}</code>
+                <button
+                  type="button"
+                  className={`btn-sm ${isCopiedUrl ? "btn-copied" : ""}`}
+                  onClick={() => copyLink(fullUrl, `ws-${scopeKey}`)}
+                >
+                  {isCopiedUrl ? "Copiado" : "Copiar link"}
+                </button>
+                {isTeamSavedOnServer ? (
+                  <a
+                    href={urlPath}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="panel-link-btn btn-sm"
                   >
-                    Em {shareCount} links
-                  </span>
-                )}
-                {isNewUnsaved && (
-                  <span style={{ marginLeft: 6, fontSize: 10, color: "#fbbf24" }}>
-                    (Novo — salve)
-                  </span>
+                    Abrir ↗
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-sm ghost"
+                    onClick={() =>
+                      setError(`Clique primeiro em "Salvar alterações" para publicar ${fullUrl} online.`)
+                    }
+                  >
+                    Salve p/ abrir
+                  </button>
                 )}
               </div>
-              <div className="team-agent-phone">{formatDisplayPhone(a.phone)}</div>
+            </div>
+
+            <div className="team-controls-group">
+              <div className="team-batch-field">
+                <span>Lote:</span>
+                <input
+                  type="number"
+                  aria-label={`Cliques por atendente em ${title}`}
+                  min={1}
+                  max={1000}
+                  value={batchValue}
+                  onChange={(e) => onBatchChange(Number(e.target.value))}
+                />
+                <span>por vez</span>
+              </div>
+
+              {teamObj ? (
+                <>
+                  <select
+                    className="team-sync-select"
+                    aria-label={`Modo de lista da ${title}`}
+                    value={syncMode}
+                    onChange={(e) => updateTeamSyncModeStage(teamObj.id, e.target.value as SyncMode)}
+                  >
+                    <option value="independent">Lista própria (manual)</option>
+                    <option value="general_reverse">Espelho do Site Principal (de trás pra frente)</option>
+                    <option value="general_same">Espelho do Site Principal (mesma ordem)</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => duplicateColumnAsTeam(isMirrored ? null : teamObj.id, "independent")}
+                  >
+                    Duplicar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => {
+                      setEditingTeam(teamObj);
+                      setTeamName(teamObj.name);
+                      setTeamSlug(teamObj.slug);
+                      setTeamSlugTouched(true);
+                      setTeamBatch(teamObj.batch_size);
+                      setTeamSyncMode(syncMode);
+                      setTeamEditorOpen(true);
+                    }}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => toggleTeamActive(teamObj)}
+                  >
+                    {teamObj.active ? "Pausar" : "Ativar"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm danger"
+                    onClick={() => deleteTeamStage(teamObj)}
+                  >
+                    Excluir
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => duplicateColumnAsTeam(null, "independent")}
+                  >
+                    Duplicar equipe
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => duplicateColumnAsTeam(null, "general_reverse")}
+                  >
+                    Espelhar invertido
+                  </button>
+                </>
+              )}
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <div className="team-order-buttons">
-              <button
-                type="button"
-                className="order-step-btn"
-                disabled={indexInColumn === 0}
-                onClick={() => nudgeAgentOrder(a.id, -1)}
-                title="Subir na ordem (atender antes)"
-                aria-label={`Subir ${a.name} na ordem`}
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                className="order-step-btn"
-                disabled={indexInColumn === columnLength - 1}
-                onClick={() => nudgeAgentOrder(a.id, 1)}
-                title="Descer na ordem (atender depois)"
-                aria-label={`Descer ${a.name} na ordem`}
-              >
-                ↓
-              </button>
-            </div>
-            <span className={a.active ? "active" : "paused"} style={{ fontSize: "11px", fontWeight: 700 }}>
-              {a.active ? "Ativo" : "Pausado"}
+
+          {renderQueueBar(queueInfo, isUnsaved)}
+        </div>
+
+        {isMirrored && (
+          <div className="team-mirror-strip">
+            <span>
+              {syncMode === "general_reverse"
+                ? "Espelho do Site Principal (de trás pra frente): novos números e pausas do Site Principal acompanham automaticamente em ordem inversa e aguardam a vez no rodízio."
+                : "Espelho do Site Principal (mesma ordem): novos números e pausas do Site Principal acompanham automaticamente e aguardam a vez no rodízio."}
             </span>
-          </div>
-        </div>
-
-        <div className="team-agent-meta">
-          <span>
-            Hoje: <strong>{todayTotal}</strong> · {counts?.new_clients ?? 0} atend. · {counts?.deliveries ?? 0} encam.
-          </span>
-          <span>Link: <code>/atendimento{a.position}</code></span>
-        </div>
-
-        <div className="team-agent-controls">
-          <select
-            aria-label={`Mover ${a.name} para equipe`}
-            value={a.team_id || ""}
-            onChange={(e) => moveAgentToTeam(a.id, e.target.value || null)}
-          >
-            <option value="">Site Principal (/)</option>
-            {teams
-              .filter((t) => !t.sync_mode || t.sync_mode === "independent" || t.id === a.team_id)
-              .map((t) => (
-                <option key={t.id} value={t.id}>
-                  Equipe: {t.name} (/{t.slug})
-                </option>
-              ))}
-          </select>
-          {copyTargets.length > 0 && (
-            <select
-              className="copy-team-select"
-              aria-label={`Copiar ${a.name} para outra equipe`}
-              value=""
-              onChange={(e) => {
-                const val = e.target.value;
-                if (!val) return;
-                copyAgentToTeam(a.id, val === "__general__" ? null : val);
-              }}
-              title="Mantém este número aqui e cria uma cópia em outra equipe para organizar separado"
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => setActiveTeamTab("__general__")}
             >
-              <option value="" disabled>
-                + Copiar p/ equipe…
-              </option>
-              {copyTargets.map((ct) => (
-                <option key={ct.id} value={ct.id}>
-                  Copiar para {ct.label}
-                </option>
-              ))}
-            </select>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(a);
-              setName(a.name);
-              setPhone(a.phone);
-              setAgentTeamId(a.team_id || "");
+              Gerenciar números no Site Principal
+            </button>
+          </div>
+        )}
+
+        {list.length === 0 ? (
+          <div className="team-empty-state">
+            {isMirrored
+              ? "Nenhum número cadastrado no Site Principal ainda. Adicione números no Site Principal para refletir aqui."
+              : `Nenhum atendente cadastrado em ${title}. Adicione um número abaixo para iniciar o rodízio.`}
+          </div>
+        ) : (
+          <div className="team-table-wrap">
+            <table className="team-table">
+              <thead>
+                <tr>
+                  <th>Ordem</th>
+                  <th>Atendente / WhatsApp</th>
+                  <th>Link individual</th>
+                  <th>Hoje / Período</th>
+                  <th>Status</th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((a, idx) => {
+                  const counts = stats?.agents?.find((v: any) => v.id === a.id);
+                  const todayTotal = counts?.today_deliveries ?? counts?.deliveries ?? 0;
+                  const isReceivingNow = queueInfo?.receivingNow?.id === a.id;
+                  const isNextUp = !isReceivingNow && queueInfo?.nextUp?.id === a.id;
+                  const isDragging = draggingAgentId === a.id;
+                  const isNewUnsaved = a.id.startsWith("temp-");
+                  const shareCount = phoneScopeCounts.get(a.phone) || 1;
+                  const agentLink = `${origin}/atendimento${a.position}`;
+                  const isCopiedAgent = copiedLink === `ag-${scopeKey}-${a.id}`;
+                  const dropIndicator =
+                    dragOverCard?.id === a.id
+                      ? dragOverCard.placement === "before"
+                        ? "drop-before"
+                        : "drop-after"
+                      : "";
+
+                  const copyTargets = !isMirrored
+                    ? [
+                        ...((a.team_id || null) !== null &&
+                        !agents.some((x) => !x.team_id && x.phone === a.phone)
+                          ? [{ id: "__general__", label: "Site Principal (/)" }]
+                          : []),
+                        ...teams
+                          .filter(
+                            (t) =>
+                              (!t.sync_mode || t.sync_mode === "independent") &&
+                              t.id !== (a.team_id || null) &&
+                              !agents.some((x) => x.team_id === t.id && x.phone === a.phone),
+                          )
+                          .map((t) => ({ id: t.id, label: `${t.name} (/${t.slug})` })),
+                      ]
+                    : [];
+
+                  const isBeingEditedHere = !isMirrored && editing?.id === a.id;
+
+                  return (
+                    <React.Fragment key={`${scopeKey}-${a.id}`}>
+                      <tr
+                        draggable={!isMirrored}
+                        onDragStart={!isMirrored ? (e) => handleDragStart(e, a.id) : undefined}
+                        onDragEnd={!isMirrored ? handleDragEnd : undefined}
+                        onDragOver={!isMirrored ? (e) => handleDragOverRow(e, a.id) : undefined}
+                        onDrop={!isMirrored ? (e) => handleDropOnRow(e, teamId, a.id) : undefined}
+                        className={`team-agent-row ${!isMirrored ? "is-draggable" : ""} ${isDragging ? "dragging" : ""} ${dropIndicator} ${isReceivingNow ? "is-receiving-now" : ""} ${!a.active ? "is-paused-row" : ""}`}
+                      >
+                        <td>
+                          <div className="order-cell">
+                            {!isMirrored && <span className="drag-grip" aria-hidden="true">⋮⋮</span>}
+                            <span className={`order-rank ${idx === 0 ? "is-first" : ""}`}>
+                              {idx + 1}º
+                            </span>
+                            {!isMirrored && (
+                              <div className="order-step-group">
+                                <button
+                                  type="button"
+                                  className="order-step-btn"
+                                  disabled={idx === 0}
+                                  onClick={() => nudgeAgentOrder(a.id, -1)}
+                                  title="Subir na ordem"
+                                  aria-label={`Subir ${a.name} na ordem`}
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="order-step-btn"
+                                  disabled={idx === list.length - 1}
+                                  onClick={() => nudgeAgentOrder(a.id, 1)}
+                                  title="Descer na ordem"
+                                  aria-label={`Descer ${a.name} na ordem`}
+                                >
+                                  ↓
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+
+                        <td>
+                          <div className="agent-primary-name">
+                            <span>{a.name}</span>
+                            {isReceivingNow && queueInfo?.receivingNow && (
+                              <span className="agent-turn-tag">
+                                {queueInfo.batchSize > 1
+                                  ? `Na vez (${queueInfo.receivingNow.usedInBatch}/${queueInfo.batchSize})`
+                                  : "Na vez"}
+                              </span>
+                            )}
+                            {isNextUp && <span className="agent-next-tag">Próximo</span>}
+                            {isNewUnsaved && <span className="agent-unsaved-note">(Novo — salve)</span>}
+                          </div>
+                          <div className="agent-phone-mono">{formatDisplayPhone(a.phone)}</div>
+                          {shareCount > 1 && (
+                            <div className="agent-shared-note">Ativo em {shareCount} equipes/links</div>
+                          )}
+                        </td>
+
+                        <td>
+                          <div className="agent-link-cell">
+                            <code className="agent-link-code">/atendimento{a.position}</code>
+                            <button
+                              type="button"
+                              className={`btn-sm ${isCopiedAgent ? "btn-copied" : ""}`}
+                              onClick={() => copyLink(agentLink, `ag-${scopeKey}-${a.id}`)}
+                            >
+                              {isCopiedAgent ? "Copiado" : "Copiar"}
+                            </button>
+                            <a
+                              href={`/atendimento${a.position}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="panel-link-btn btn-sm"
+                            >
+                              Abrir ↗
+                            </a>
+                          </div>
+                        </td>
+
+                        <td className="agent-counts-cell">
+                          <div className="agent-counts-today">Hoje: {todayTotal}</div>
+                          <div className="agent-counts-period">
+                            {counts?.new_clients ?? 0} atend. · {counts?.deliveries ?? 0} encam.
+                          </div>
+                        </td>
+
+                        <td>
+                          <span className={a.active ? "status-label-active" : "status-label-paused"}>
+                            {a.active ? "Ativo" : "Pausado"}
+                          </span>
+                        </td>
+
+                        <td>
+                          {isMirrored ? (
+                            <span style={{ fontSize: 12, color: "#94a3b8" }}>
+                              Espelhado do Site Principal
+                            </span>
+                          ) : (
+                            <div className="agent-actions-cell">
+                              {teams.some((t) => !t.sync_mode || t.sync_mode === "independent") && (
+                                <select
+                                  aria-label={`Mover ${a.name} para equipe`}
+                                  value={a.team_id || ""}
+                                  onChange={(e) => moveAgentToTeam(a.id, e.target.value || null)}
+                                >
+                                  <option value="">Site Principal (/)</option>
+                                  {teams
+                                    .filter((t) => !t.sync_mode || t.sync_mode === "independent" || t.id === a.team_id)
+                                    .map((t) => (
+                                      <option key={t.id} value={t.id}>
+                                        Mover p/ {t.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                              {copyTargets.length > 0 && (
+                                <select
+                                  aria-label={`Copiar ${a.name} para outra equipe`}
+                                  value=""
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (!val) return;
+                                    copyAgentToTeam(a.id, val === "__general__" ? null : val);
+                                  }}
+                                >
+                                  <option value="" disabled>
+                                    + Copiar p/…
+                                  </option>
+                                  {copyTargets.map((ct) => (
+                                    <option key={ct.id} value={ct.id}>
+                                      {ct.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                className="btn-sm"
+                                onClick={() => startQuickEdit(a)}
+                              >
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-sm"
+                                onClick={() => toggleAgentActive(a)}
+                              >
+                                {a.active ? "Pausar" : "Ativar"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-sm danger"
+                                onClick={() => deleteAgentStage(a)}
+                              >
+                                Excluir
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                      {isBeingEditedHere && (
+                        <tr className="team-inline-edit-row">
+                          <td colSpan={6}>
+                            <form
+                              className="team-inline-edit-fields"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                stageSaveEditedAgent();
+                              }}
+                            >
+                              <input
+                                value={editName}
+                                onChange={(e) => setEditName(e.target.value)}
+                                placeholder="Nome do atendente"
+                                required
+                                maxLength={80}
+                              />
+                              <input
+                                inputMode="tel"
+                                value={editPhone}
+                                onChange={(e) => setEditPhone(e.target.value)}
+                                placeholder="WhatsApp com DDD"
+                                required
+                                maxLength={30}
+                              />
+                              <select
+                                value={editTeamId}
+                                onChange={(e) => setEditTeamId(e.target.value)}
+                              >
+                                <option value="">Site Principal (/)</option>
+                                {teams
+                                  .filter((t) => !t.sync_mode || t.sync_mode === "independent")
+                                  .map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.name} (/{t.slug})
+                                    </option>
+                                  ))}
+                              </select>
+                              <button type="submit" className="btn-sm primary">
+                                Aplicar
+                              </button>
+                              <button type="button" className="btn-sm ghost" onClick={resetEditAgent}>
+                                Cancelar
+                              </button>
+                            </form>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {!isMirrored && (
+          <form
+            className="team-inline-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              stageQuickAddAgent(scopeKey, teamId);
             }}
           >
-            Editar
-          </button>
-          <button
-            type="button"
-            onClick={() => toggleAgentActive(a)}
-          >
-            {a.active ? "Pausar" : "Ativar"}
-          </button>
-        </div>
-      </div>
+            <span className="team-inline-form-label">+ Adicionar em {title}:</span>
+            <input
+              placeholder="Nome do atendente"
+              value={draft.name}
+              onChange={(e) =>
+                setQuickAddDrafts((prev) => ({
+                  ...prev,
+                  [scopeKey]: { ...draft, name: e.target.value },
+                }))
+              }
+              required
+              maxLength={80}
+            />
+            <input
+              inputMode="tel"
+              placeholder="WhatsApp com DDD (ex: 11999998888)"
+              value={draft.phone}
+              onChange={(e) =>
+                setQuickAddDrafts((prev) => ({
+                  ...prev,
+                  [scopeKey]: { ...draft, phone: e.target.value },
+                }))
+              }
+              required
+              maxLength={30}
+            />
+            <button type="submit" className="primary btn-sm">
+              Adicionar número
+            </button>
+          </form>
+        )}
+      </section>
     );
   };
 
-  const sortedAgents = sortAgentsByPosition(agents);
-  const generalAgents = sortedAgents.filter((a) => !a.team_id);
-  const generalActiveCount = generalAgents.filter((a) => a.active).length;
-  const generalQueue: QueuePreview | undefined = stats?.queues?.general;
+  const renderGeneralWorkspace = () => {
+    const savedGeneralKey = sortAgentsByPosition(
+      savedSnapshot.agents.filter((a) => !a.team_id),
+    )
+      .map((a) => `${a.id}:${a.active}:${a.position}`)
+      .join("|");
+    const currGeneralKey = generalAgents
+      .map((a) => `${a.id}:${a.active}:${a.position}`)
+      .join("|");
+    const isGeneralUnsaved =
+      savedSnapshot.batchSize !== batch || savedGeneralKey !== currGeneralKey;
+
+    return renderTeamWorkspace({
+      scopeKey: "__general__",
+      teamId: null,
+      title: "Site Principal (/)",
+      urlPath: "/",
+      fullUrl: `${origin}/`,
+      batchValue: batch,
+      onBatchChange: (v) => setBatch(Math.max(1, Math.min(1000, Math.round(v || 1)))),
+      statusLabel:
+        generalActiveCount > 0
+          ? `Online · ${generalActiveCount} ativo${generalActiveCount > 1 ? "s" : ""}`
+          : "Sem atendentes ativos",
+      statusClass: generalActiveCount > 0 ? "online" : "empty",
+      syncMode: "independent",
+      isMirrored: false,
+      isTeamPaused: false,
+      isTeamSavedOnServer: true,
+      isUnsaved: isGeneralUnsaved,
+      list: generalAgents,
+      queueInfo: generalQueue,
+    });
+  };
+
+  const renderCreatedTeamWorkspace = (t: Team) => {
+    const syncMode: SyncMode = t.sync_mode || "independent";
+    const isMirrored = syncMode === "general_same" || syncMode === "general_reverse";
+    const rawTeamAgents = sortedAgents.filter((a) => a.team_id === t.id);
+    const displayAgents =
+      syncMode === "general_reverse"
+        ? [...generalAgents].reverse()
+        : syncMode === "general_same"
+        ? generalAgents
+        : rawTeamAgents;
+    const teamActiveCount = isMirrored
+      ? generalActiveCount
+      : rawTeamAgents.filter((a) => a.active).length;
+
+    const savedT = savedTeamMap.get(t.id);
+    const isTeamSavedOnServer = !!savedT && savedT.slug === t.slug;
+    const prevSyncMode: SyncMode = savedT?.sync_mode || "independent";
+    const prevTeamKey = sortAgentsByPosition(
+      savedSnapshot.agents.filter((sa) =>
+        prevSyncMode === "independent" ? sa.team_id === t.id : !sa.team_id,
+      ),
+    )
+      .map((sa) => `${sa.id}:${sa.active}:${sa.position}`)
+      .join("|");
+    const currTeamKey = sortAgentsByPosition(isMirrored ? generalAgents : rawTeamAgents)
+      .map((a) => `${a.id}:${a.active}:${a.position}`)
+      .join("|");
+    const isTeamUnsaved =
+      !savedT ||
+      savedT.slug !== t.slug ||
+      savedT.name !== t.name ||
+      savedT.batch_size !== t.batch_size ||
+      savedT.active !== t.active ||
+      prevSyncMode !== syncMode ||
+      prevTeamKey !== currTeamKey;
+
+    const serverStatus = verifiedTeams[t.id];
+    let statusLabel = "";
+    let statusClass: "online" | "pending" | "empty" | "paused" = "online";
+    if (isTeamUnsaved) {
+      statusLabel = "Pendente de salvar";
+      statusClass = "pending";
+    } else if (!t.active) {
+      statusLabel = "Pausada";
+      statusClass = "paused";
+    } else if (teamActiveCount === 0) {
+      statusLabel = "Sem atendentes ativos";
+      statusClass = "empty";
+    } else {
+      statusLabel = serverStatus?.online
+        ? `Online · ${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""}`
+        : `Online · ${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""}`;
+      statusClass = "online";
+    }
+
+    return renderTeamWorkspace({
+      scopeKey: t.id,
+      teamId: t.id,
+      title: `${t.name} (/${t.slug})`,
+      urlPath: `/${t.slug}`,
+      fullUrl: `${origin}/${t.slug}`,
+      batchValue: t.batch_size,
+      onBatchChange: (v) => updateTeamBatchStage(t.id, v),
+      statusLabel,
+      statusClass,
+      syncMode,
+      isMirrored,
+      isTeamPaused: !t.active,
+      isTeamSavedOnServer,
+      isUnsaved: isTeamUnsaved,
+      list: displayAgents,
+      queueInfo: stats?.queues?.teams?.[t.id] as QueuePreview | undefined,
+      teamObj: t,
+    });
+  };
 
   return (
     <main className="attendant-panel">
       <div className="panel-wrap">
-        <header className="panel-heading">
+        <header className="panel-topbar">
           <div>
-            <div className="panel-brand">
-              ZM <span>SCD</span>
+            <div className="panel-brand-row">
+              <div className="panel-brand">
+                ZM <span>SCD</span>
+              </div>
             </div>
-            <h1>Painel de atendentes e equipes</h1>
-            <p>Organize números por setor, arraste entre equipes e clique em Salvar alterações para publicar online</p>
+            <h1>Painel de Atendentes e Equipes</h1>
+            <p className="panel-subtitle">
+              Números separados por equipe, rodízio ordenado por lote e fila em tempo real
+            </p>
           </div>
+
           {authed && (
             <div className="panel-header-actions">
+              <div className="panel-live-controls">
+                <button
+                  type="button"
+                  disabled={refreshingStats || busy}
+                  onClick={() => refreshLiveStats(true)}
+                  title="Atualizar contadores e quem está na vez agora"
+                >
+                  {refreshingStats ? "Atualizando…" : "↻ Atualizar"}
+                </button>
+                <label className="live-toggle-label">
+                  <input
+                    type="checkbox"
+                    checked={autoRefresh}
+                    onChange={(e) => setAutoRefresh(e.target.checked)}
+                  />
+                  <span>Tempo real (5s)</span>
+                </label>
+                {formattedLastSync && (
+                  <span className="live-updated-at">{formattedLastSync}</span>
+                )}
+              </div>
               <button
                 type="button"
                 className="danger"
                 disabled={busy}
                 onClick={clearHistory}
-                title="Zera todos os atendimentos e registros do painel"
               >
                 Limpar histórico
               </button>
               <button
                 type="button"
+                className="ghost"
                 onClick={() =>
                   run(async () => {
                     await request("logout", "POST", {});
@@ -1441,7 +1899,7 @@ export default function AttendantPanel() {
                     setStats(null);
                     setAgents([]);
                     setTeams([]);
-                    reset();
+                    resetEditAgent();
                     resetTeamForm();
                   })
                 }
@@ -1466,7 +1924,7 @@ export default function AttendantPanel() {
         {!authChecked ? (
           <div className="panel-card panel-login">
             <h2>Verificando acesso…</h2>
-            <p>Conferindo se já existe sessão salva neste navegador.</p>
+            <p>Conferindo sessão salva neste navegador.</p>
           </div>
         ) : !authed ? (
           <form
@@ -1492,8 +1950,7 @@ export default function AttendantPanel() {
           >
             <h2>Acesso restrito</h2>
             <p>
-              Informe a senha para entrar. Sua sessão ficará salva neste navegador
-              até você clicar em Sair.
+              Informe a senha para entrar. Sua sessão ficará salva neste navegador até você clicar em Sair.
             </p>
             <label>
               Senha
@@ -1512,793 +1969,226 @@ export default function AttendantPanel() {
           </form>
         ) : (
           <>
-            {renderSaveBar(false)}
-
-            <div className="panel-section-header">
-              <div>
-                <h2>Métricas e registros</h2>
-                <p>
-                  Atendimentos e encaminhamentos registrados por período
-                </p>
+            <div
+              className={`panel-save-bar ${isDirty ? "is-dirty" : ""}`}
+              role="region"
+              aria-label="Publicação de alterações"
+            >
+              <div className="panel-save-status">
+                <span className="panel-save-dot" aria-hidden="true" />
+                <span>
+                  {isDirty
+                    ? "Você tem alterações no rascunho — clique em \"Salvar alterações\" para publicar online."
+                    : "Tudo salvo e online no momento."}
+                </span>
               </div>
-              <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
-                {renderLiveControls()}
+              <div className="panel-save-actions">
+                {isDirty && (
+                  <button type="button" className="ghost" disabled={busy} onClick={discardChanges}>
+                    Descartar
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="danger"
+                  className={`save-online-btn ${isDirty ? "needs-save" : ""}`}
                   disabled={busy}
-                  onClick={clearHistory}
-                  title="Zerar todos os registros e contadores"
+                  onClick={publishAllChanges}
                 >
-                  Limpar histórico
+                  {busy
+                    ? "Salvando…"
+                    : isDirty
+                    ? "Salvar alterações (Publicar online)"
+                    : "Salvar alterações"}
                 </button>
               </div>
             </div>
+
             <div className="panel-metrics">
               {periods.map(([key, label]) => (
                 <button
-                  className={
-                    "panel-card metric " + (period === key ? "selected" : "")
-                  }
+                  type="button"
+                  className={`metric-card ${period === key ? "selected" : ""}`}
                   key={key}
                   onClick={() => setPeriod(key)}
                 >
-                  <span>{label}</span>
-                  <strong>{stats?.totals?.[key] ?? "—"}</strong>
-                  <small>atendimentos registrados</small>
+                  <span className="metric-card-label">{label}</span>
+                  <strong className="metric-card-value">{stats?.totals?.[key] ?? "—"}</strong>
+                  <span className="metric-card-sub">atendimentos</span>
                 </button>
               ))}
             </div>
             <p className="panel-note">
-              Horário de Brasília (São Paulo). Os períodos de 7, 15 e 30 dias
-              incluem hoje. Os números indicam encaminhamentos; não confirmam
-              envio de mensagem.
+              Horário de Brasília (São Paulo). Os períodos de 7, 15 e 30 dias incluem hoje. Rodízio em ordem contínua por equipe: números pausados ou recém-adicionados aguardam a vez normal na fila.
             </p>
 
-            {/* GUIA DE URLS E CAMPANHAS (GERAL / EQUIPES / INDIVIDUAIS / PIXEL) */}
-            <section className="campaign-guide">
-              <div className="panel-section-header">
-                <div>
-                  <h2 style={{ color: "#38bdf8", fontSize: "17px", fontWeight: 700 }}>
-                    Estrutura de URLs para Campanhas e Setores
-                  </h2>
-                  <p>
-                    Organize as equipes abaixo, arraste os números desejados e clique em <strong>Salvar alterações</strong> para publicar online:
-                  </p>
-                </div>
-              </div>
-
-              <div className="campaign-guide-grid">
-                <div className="campaign-guide-item">
-                  <h3>1. Site Principal (URL Padrão)</h3>
-                  <p>
-                    Gira apenas entre os números que estão na coluna <strong>Site Principal (/)</strong>.
-                  </p>
-                  <div className="campaign-guide-code">{origin}/</div>
-                  <div style={{ marginTop: "10px" }}>
+            {/* Navegação de equipes */}
+            <div className="team-nav-bar">
+              <div className="team-tabs" role="tablist" aria-label="Filtrar por equipe">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTeamTab === "all"}
+                  className={`team-tab-btn ${activeTeamTab === "all" ? "is-active" : ""}`}
+                  onClick={() => setActiveTeamTab("all")}
+                >
+                  Todas as equipes{" "}
+                  <span className="team-tab-count">({1 + teams.length})</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTeamTab === "__general__"}
+                  className={`team-tab-btn ${activeTeamTab === "__general__" ? "is-active" : ""}`}
+                  onClick={() => setActiveTeamTab("__general__")}
+                >
+                  Site Principal (/){" "}
+                  <span className="team-tab-count">
+                    {generalActiveCount}/{generalAgents.length}
+                  </span>
+                </button>
+                {teams.map((t) => {
+                  const sm: SyncMode = t.sync_mode || "independent";
+                  const mirrored = sm === "general_same" || sm === "general_reverse";
+                  const countPool = mirrored
+                    ? generalAgents
+                    : sortedAgents.filter((a) => a.team_id === t.id);
+                  const activeCnt = countPool.filter((a) => a.active).length;
+                  return (
                     <button
                       type="button"
-                      className={`campaign-btn ${copiedLink === 'main' ? 'copied' : ''}`}
-                      onClick={() => copyLink(origin + "/", "main")}
-                    >
-                      {copiedLink === 'main' ? "✓ Link Geral Copiado!" : "Copiar Link Geral"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="campaign-guide-item">
-                  <h3>2. URLs de Equipes (/equipe1, /equipe2…)</h3>
-                  <p>
-                    Cada equipe criada tem sua própria URL de campanha. O cliente gira <strong>somente</strong> entre os atendentes ativos daquela equipe.
-                  </p>
-                  <div className="campaign-guide-code">
-                    {teams.length > 0
-                      ? teams.slice(0, 3).map((t) => `${origin}/${t.slug}`).join(" · ")
-                      : `${origin}/equipe1, ${origin}/equipe2...`}
-                  </div>
-                </div>
-
-                <div className="campaign-guide-item">
-                  <h3>3. Links Individuais (/atendimentoN)</h3>
-                  <p>
-                    Direciona 100% para um único número específico sem rodar com outros.
-                  </p>
-                  <div className="campaign-guide-code">{origin}/atendimento1, {origin}/atendimento2…</div>
-                </div>
-
-                <div className="campaign-guide-item">
-                  <h3>4. Conversão e Pixel (/contato)</h3>
-                  <p>
-                    Tanto a URL principal quanto as URLs de equipes e atendentes passam por <strong>/contato</strong> para registrar a conversão do Pixel antes de abrir o WhatsApp.
-                  </p>
-                  <div className="campaign-guide-code">{origin}/contato</div>
-                </div>
-              </div>
-            </section>
-
-            {/* ORGANIZE EQUIPES & ARRASTAR NÚMEROS */}
-            <section className="panel-card">
-              <div className="panel-section-header">
-                <div>
-                  <h2>Organizador de Equipes e Setores (Arrastar, Reordenar e Duplicar)</h2>
-                  <p>
-                    Crie equipes com URLs próprias, use os mesmos números em mais de um link (clicando em <strong>Duplicar</strong> ou <strong>+ Copiar p/ equipe</strong>), arraste ou use <strong>↑ ↓</strong> para definir quem é <strong>1º, 2º, 3º…</strong> em cada URL e clique em <strong>Salvar alterações</strong>. <strong>Distribuição em ordem igual por firma:</strong> cada firma distribui o lote configurado exatamente na ordem (1º recebe X → pula para 2º → 3º → 4º…). Se um número novo ou reativado entrar atrás no dia, ele recebe até 1 lote inicial primeiro e, em seguida, a firma retoma a ordem igual para todos.
-                  </p>
-                </div>
-                {renderLiveControls()}
-              </div>
-
-              {/* Criar / Editar Equipe */}
-              <form
-                className="panel-row"
-                style={{
-                  background: "#0b1424",
-                  border: "1px solid #24344d",
-                  borderRadius: "12px",
-                  padding: "14px",
-                  marginBottom: "12px",
-                }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  stageSaveTeam();
-                }}
-              >
-                <label>
-                  {editingTeam ? "Editar nome da equipe" : "Nova equipe / setor"}
-                  <input
-                    placeholder="Ex: Equipe 2, Consignado, Setor PJ"
-                    value={teamName}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setTeamName(val);
-                      if (!teamSlugTouched && !editingTeam) {
-                        setTeamSlug(suggestTeamSlug(val));
-                      }
-                    }}
-                    required
-                    maxLength={80}
-                  />
-                </label>
-                <label>
-                  URL da equipe ({origin}/{teamSlug || "equipe2"})
-                  <input
-                    placeholder="equipe2"
-                    value={teamSlug}
-                    onChange={(e) => {
-                      setTeamSlugTouched(true);
-                      setTeamSlug(
-                        e.target.value
-                          .toLowerCase()
-                          .replace(/[^a-z0-9_-]/g, ""),
-                      );
-                    }}
-                    required
-                    maxLength={49}
-                  />
-                </label>
-                <label style={{ maxWidth: "140px" }}>
-                  Cliques por atendente
-                  <input
-                    type="number"
-                    min={1}
-                    max={1000}
-                    value={teamBatch}
-                    onChange={(e) => setTeamBatch(Number(e.target.value))}
-                  />
-                </label>
-                <label>
-                  Origem dos números
-                  <select
-                    value={teamSyncMode}
-                    onChange={(e) => setTeamSyncMode(e.target.value as SyncMode)}
-                  >
-                    <option value="independent">Lista própria (manual)</option>
-                    <option value="general_reverse">Espelhar Site Principal (de trás pra frente)</option>
-                    <option value="general_same">Espelhar Site Principal (mesma ordem)</option>
-                  </select>
-                </label>
-                <button className="primary">
-                  {editingTeam ? "Atualizar equipe" : "Criar equipe"}
-                </button>
-                {editingTeam && (
-                  <button type="button" onClick={resetTeamForm}>
-                    Cancelar
-                  </button>
-                )}
-              </form>
-
-              {/* Quadro Kanban / Colunas de Arrastar e Soltar */}
-              <div className="teams-board">
-                {/* Coluna Fixa: Site Principal (/) */}
-                <div
-                  className={`team-column is-general ${dragOverTarget === "general" ? "drag-over" : ""}`}
-                  onDragOver={(e) => handleDragOverColumn(e, "general")}
-                  onDragLeave={() => {
-                    if (dragOverTarget === "general") setDragOverTarget(null);
-                  }}
-                  onDrop={(e) => handleDropOnColumn(e, null)}
-                >
-                  <div className="team-column-header">
-                    <div className="team-column-title-row">
-                      <h3>
-                        Site Principal (Geral)
-                        <span className="team-count-badge">{generalAgents.length}</span>
-                      </h3>
-                      <span className={`team-status-pill ${generalActiveCount > 0 ? "online" : "empty"}`}>
-                        {generalActiveCount > 0
-                          ? `Online (${generalActiveCount} ativo${generalActiveCount > 1 ? "s" : ""})`
-                          : "Sem atendentes"}
-                      </span>
-                    </div>
-
-                    <div className="team-url-bar">
-                      <span className="team-url-text">{origin}/</span>
-                      <div className="team-toolbar-actions">
-                        <button
-                          type="button"
-                          className={`campaign-btn ${copiedLink === "board-main" ? "copied" : ""}`}
-                          onClick={() => copyLink(origin + "/", "board-main")}
-                        >
-                          {copiedLink === "board-main" ? "✓ Copiado" : "Copiar"}
-                        </button>
-                        <a
-                          href="/"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="campaign-btn"
-                          style={{ textDecoration: "none" }}
-                        >
-                          Abrir ↗
-                        </a>
-                      </div>
-                    </div>
-
-                    <div className="team-toolbar">
-                      <span>Lote: {batch} clique(s) por atendente</span>
-                      <div className="team-toolbar-actions" style={{ alignItems: "center" }}>
-                        <input
-                          type="number"
-                          aria-label="Cliques por atendente no Site Principal"
-                          min={1}
-                          max={1000}
-                          value={batch}
-                          onChange={(e) => setBatch(Number(e.target.value))}
-                          style={{ width: "74px", padding: "4px 6px", fontSize: "11px" }}
-                        />
-                        <button
-                          type="button"
-                          className="duplicate-team-btn"
-                          onClick={() => duplicateColumnAsTeam(null, "independent")}
-                          title="Cria uma nova URL de equipe com cópias independentes destes números"
-                        >
-                          Duplicar link
-                        </button>
-                        <button
-                          type="button"
-                          className="mirror-team-btn"
-                          onClick={() => duplicateColumnAsTeam(null, "general_reverse")}
-                          title="Cria uma equipe espelhada de trás pra frente que acompanha automaticamente novos números e pausas do Site Principal"
-                        >
-                          Espelhar invertido
-                        </button>
-                      </div>
-                    </div>
-
-                    {renderColumnQueueStatus(generalQueue, false)}
-                  </div>
-
-                  <div className="team-agents-list">
-                    {generalAgents.length === 0 ? (
-                      <div className="team-empty-drop">
-                        Arraste números para cá para fazê-los girar no Site Principal ({origin}/)
-                      </div>
-                    ) : (
-                      generalAgents.map((a, idx) =>
-                        renderAgentCard(a, idx, generalAgents.length, generalQueue),
-                      )
-                    )}
-                  </div>
-                </div>
-
-                {/* Colunas Dinâmicas: Equipes Criadas */}
-                {teams.map((t) => {
-                  const syncMode: SyncMode = t.sync_mode || "independent";
-                  const isMirrored = syncMode === "general_same" || syncMode === "general_reverse";
-                  const rawTeamAgents = sortedAgents.filter((a) => a.team_id === t.id);
-                  const displayAgents =
-                    syncMode === "general_reverse"
-                      ? [...generalAgents].reverse()
-                      : syncMode === "general_same"
-                      ? generalAgents
-                      : rawTeamAgents;
-                  const teamActiveCount = isMirrored
-                    ? generalActiveCount
-                    : rawTeamAgents.filter((a) => a.active).length;
-
-                  const savedT = savedTeamMap.get(t.id);
-                  const isTeamSavedOnServer = !!savedT && savedT.slug === t.slug;
-                  const prevSyncMode: SyncMode = savedT?.sync_mode || "independent";
-                  const prevTeamKey = sortAgentsByPosition(
-                    savedSnapshot.agents.filter((sa) =>
-                      prevSyncMode === "independent" ? sa.team_id === t.id : !sa.team_id,
-                    ),
-                  )
-                    .map((sa) => `${sa.id}:${sa.active}:${sa.position}`)
-                    .join("|");
-                  const currTeamKey = sortAgentsByPosition(
-                    isMirrored ? generalAgents : rawTeamAgents,
-                  )
-                    .map((a) => `${a.id}:${a.active}:${a.position}`)
-                    .join("|");
-                  const isTeamUnsaved =
-                    !savedT ||
-                    savedT.slug !== t.slug ||
-                    savedT.name !== t.name ||
-                    savedT.batch_size !== t.batch_size ||
-                    savedT.active !== t.active ||
-                    prevSyncMode !== syncMode ||
-                    prevTeamKey !== currTeamKey;
-                  const teamUrl = `${origin}/${t.slug}`;
-                  const isCopied = copiedLink === `team-${t.id}`;
-
-                  let statusLabel = "";
-                  let statusClass = "online";
-                  const serverStatus = verifiedTeams[t.id];
-                  if (isTeamUnsaved) {
-                    statusLabel = "Pendente — clique em Salvar";
-                    statusClass = "pending";
-                  } else if (!t.active) {
-                    statusLabel = "Pausada";
-                    statusClass = "paused";
-                  } else if (teamActiveCount === 0) {
-                    statusLabel = "Sem atendentes";
-                    statusClass = "empty";
-                  } else {
-                    statusLabel = serverStatus?.online
-                      ? `Online e confirmada (${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""})`
-                      : `Online (${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""})`;
-                    statusClass = "online";
-                  }
-
-                  return (
-                    <div
                       key={t.id}
-                      className={`team-column ${!t.active ? "is-paused" : ""} ${isMirrored ? "is-mirrored" : ""} ${dragOverTarget === t.id ? "drag-over" : ""}`}
-                      onDragOver={(e) => {
-                        if (!isMirrored) handleDragOverColumn(e, t.id);
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverTarget === t.id) setDragOverTarget(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (isMirrored) {
-                          setDraggingAgentId(null);
-                          setDragOverTarget(null);
-                          setDragOverCard(null);
-                          setError(
-                            `A equipe "${t.name}" espelha o Site Principal automaticamente — arraste ou adicione no Site Principal e ela acompanha.`,
-                          );
-                          return;
-                        }
-                        handleDropOnColumn(e, t.id);
-                      }}
+                      role="tab"
+                      aria-selected={activeTeamTab === t.id}
+                      className={`team-tab-btn ${activeTeamTab === t.id ? "is-active" : ""}`}
+                      onClick={() => setActiveTeamTab(t.id)}
                     >
-                      <div className="team-column-header">
-                        <div className="team-column-title-row">
-                          <h3>
-                            {t.name}
-                            <span className="team-count-badge">{displayAgents.length}</span>
-                          </h3>
-                          <span className={`team-status-pill ${statusClass}`}>
-                            {statusLabel}
-                          </span>
-                        </div>
-
-                        <div className="team-url-bar">
-                          <span className="team-url-text">{teamUrl}</span>
-                          <div className="team-toolbar-actions">
-                            <button
-                              type="button"
-                              className={`campaign-btn ${isCopied ? "copied" : ""}`}
-                              onClick={() => copyLink(teamUrl, `team-${t.id}`)}
-                            >
-                              {isCopied ? "✓ Copiado" : "Copiar"}
-                            </button>
-                            {isTeamSavedOnServer ? (
-                              <a
-                                href={`/${t.slug}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="campaign-btn"
-                                style={{ textDecoration: "none" }}
-                              >
-                                Abrir ↗
-                              </a>
-                            ) : (
-                              <button
-                                type="button"
-                                className="campaign-btn"
-                                onClick={() =>
-                                  setError(
-                                    `Clique primeiro em "Salvar alterações" para publicar ${teamUrl} online.`,
-                                  )
-                                }
-                              >
-                                Salve p/ abrir
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="team-sync-bar">
-                          <select
-                            aria-label={`Modo dos números na ${t.name}`}
-                            value={syncMode}
-                            onChange={(e) => updateTeamSyncModeStage(t.id, e.target.value as SyncMode)}
-                          >
-                            <option value="independent">Lista própria (manual)</option>
-                            <option value="general_reverse">Espelho do Site Principal (de trás pra frente)</option>
-                            <option value="general_same">Espelho do Site Principal (mesma ordem)</option>
-                          </select>
-                        </div>
-
-                        <div className="team-toolbar">
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span>Lote:</span>
-                            <input
-                              type="number"
-                              aria-label={`Cliques por atendente na ${t.name}`}
-                              min={1}
-                              max={1000}
-                              value={t.batch_size}
-                              onChange={(e) => updateTeamBatchStage(t.id, Number(e.target.value))}
-                              style={{ width: "68px", padding: "4px 6px", fontSize: "11px" }}
-                            />
-                          </div>
-                          <div className="team-toolbar-actions">
-                            <button
-                              type="button"
-                              className="duplicate-team-btn"
-                              onClick={() => duplicateColumnAsTeam(isMirrored ? null : t.id, "independent")}
-                              title="Cria outra URL de equipe com cópias destes mesmos números"
-                            >
-                              Duplicar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingTeam(t);
-                                setTeamName(t.name);
-                                setTeamSlug(t.slug);
-                                setTeamSlugTouched(true);
-                                setTeamBatch(t.batch_size);
-                                setTeamSyncMode(syncMode);
-                              }}
-                            >
-                              Editar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleTeamActive(t)}
-                            >
-                              {t.active ? "Pausar" : "Ativar"}
-                            </button>
-                            <button
-                              type="button"
-                              className="danger"
-                              onClick={() => deleteTeamStage(t)}
-                            >
-                              Excluir
-                            </button>
-                          </div>
-                        </div>
-
-                        {renderColumnQueueStatus(
-                          stats?.queues?.teams?.[t.id] as QueuePreview | undefined,
-                          isTeamUnsaved,
-                        )}
-                      </div>
-
-                      <div className="team-agents-list">
-                        {isMirrored && (
-                          <div className="team-mirror-banner">
-                            {syncMode === "general_reverse"
-                              ? "Sincronizado de trás pra frente com o Site Principal. Adições, edições e pausas lá refletem aqui automaticamente."
-                              : "Sincronizado na mesma ordem do Site Principal. Adições, edições e pausas lá refletem aqui automaticamente."}
-                          </div>
-                        )}
-                        {displayAgents.length === 0 ? (
-                          <div className="team-empty-drop">
-                            {isMirrored
-                              ? "Nenhum número no Site Principal ainda — adicione no Site Principal para aparecer aqui."
-                              : `Arraste pelo menos 1 número para cá para ativar ${origin}/${t.slug}`}
-                          </div>
-                        ) : isMirrored ? (
-                          displayAgents.map((a, idx) => {
-                            const teamQueue = stats?.queues?.teams?.[t.id] as QueuePreview | undefined;
-                            const counts = stats?.agents?.find((v: any) => v.id === a.id);
-                            const todayTotal = counts?.today_deliveries ?? counts?.deliveries ?? 0;
-                            const isReceivingNow = teamQueue?.receivingNow?.id === a.id;
-                            const isNextUp = !isReceivingNow && teamQueue?.nextUp?.id === a.id;
-                            return (
-                              <div
-                                key={`${t.id}-${a.id}`}
-                                className={`team-agent-card is-mirrored-card ${isReceivingNow ? "is-receiving-now" : isNextUp ? "is-next-up" : ""}`}
-                              >
-                                <div className="team-agent-top">
-                                  <div className="team-agent-info">
-                                    <span
-                                      className={`agent-order-badge ${idx === 0 ? "is-first" : ""}`}
-                                      title={`${idx + 1}º na fila espelhada`}
-                                    >
-                                      {idx + 1}º
-                                    </span>
-                                    <div>
-                                      <div className="team-agent-name">
-                                        {a.name}
-                                        {isReceivingNow && teamQueue?.receivingNow && (
-                                          <span className={`queue-badge ${teamQueue.receivingNow.equalizing ? "equalizing" : "now"}`}>
-                                            {teamQueue.receivingNow.equalizing
-                                              ? `⚡ Entrada inicial (faltam ${teamQueue.receivingNow.missingToEqualize})`
-                                              : teamQueue.batchSize > 1
-                                              ? `● Chegando (${teamQueue.receivingNow.usedInBatch}/${teamQueue.batchSize})`
-                                              : "● Chegando agora"}
-                                          </span>
-                                        )}
-                                        {isNextUp && (
-                                          <span className="queue-badge next">
-                                            → Próximo
-                                          </span>
-                                        )}
-                                        <span className="mirror-sync-badge">
-                                          {syncMode === "general_reverse" ? "Espelho invertido" : "Espelho"}
-                                        </span>
-                                      </div>
-                                      <div className="team-agent-phone">{formatDisplayPhone(a.phone)}</div>
-                                    </div>
-                                  </div>
-                                  <span
-                                    className={a.active ? "active" : "paused"}
-                                    style={{ fontSize: "11px", fontWeight: 700 }}
-                                  >
-                                    {a.active ? "Ativo" : "Pausado"}
-                                  </span>
-                                </div>
-                                <div className="team-agent-meta">
-                                  <span>
-                                    Hoje: <strong>{todayTotal}</strong> · {counts?.new_clients ?? 0} atend. · {counts?.deliveries ?? 0} encam.
-                                  </span>
-                                  <span>Link direto: <code>/atendimento{a.position}</code></span>
-                                </div>
-                              </div>
-                            );
-                          })
-                        ) : (
-                          displayAgents.map((a, idx) =>
-                            renderAgentCard(
-                              a,
-                              idx,
-                              displayAgents.length,
-                              stats?.queues?.teams?.[t.id] as QueuePreview | undefined,
-                            ),
-                          )
-                        )}
-                      </div>
-                    </div>
+                      {t.name}{" "}
+                      <span className="team-tab-count">
+                        {activeCnt}/{countPool.length}
+                      </span>
+                      {sm === "general_reverse" && (
+                        <span className="team-tab-mode"> ⇄ Inverso</span>
+                      )}
+                      {sm === "general_same" && (
+                        <span className="team-tab-mode"> = Espelho</span>
+                      )}
+                    </button>
                   );
                 })}
               </div>
-            </section>
 
-            {/* CADASTRAR / EDITAR ATENDENTE */}
-            <section className="panel-card">
-              <h2>{editing ? "Editar atendente" : "Cadastrar atendente"}</h2>
-              <form
-                className="panel-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  stageSaveAgent();
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  if (teamEditorOpen && !editingTeam) {
+                    resetTeamForm();
+                  } else {
+                    setEditingTeam(null);
+                    setTeamName("");
+                    setTeamSlug("");
+                    setTeamSlugTouched(false);
+                    setTeamBatch(1);
+                    setTeamSyncMode("independent");
+                    setTeamEditorOpen(true);
+                  }
                 }}
               >
-                <label>
-                  Nome
-                  <input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    required
-                    maxLength={80}
-                  />
-                </label>
-                <label>
-                  Telefone com DDD / WhatsApp
-                  <input
-                    inputMode="tel"
-                    placeholder="Ex: 553190915057 ou (11) 99999-9999"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    required
-                    maxLength={30}
-                  />
-                  <small className="panel-field-hint">
-                    Aceita com ou sem 55, DDD 11 a 99, 8 ou 9 dígitos (ex: 553190915057, 3190915057, 11999999999).
-                  </small>
-                </label>
-                <label>
-                  Equipe / Setor
-                  <select
-                    value={agentTeamId}
-                    onChange={(e) => setAgentTeamId(e.target.value)}
-                  >
-                    <option value="">Site Principal (Rodízio Geral /)</option>
-                    {teams
-                      .filter((t) => !t.sync_mode || t.sync_mode === "independent")
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} (/{t.slug})
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <button className="primary">
-                  {editing ? "Aplicar no rascunho" : "Adicionar atendente"}
-                </button>
-                {editing && (
-                  <button type="button" onClick={reset}>
-                    Cancelar
+                {teamEditorOpen && !editingTeam ? "Fechar formulário" : "+ Nova equipe"}
+              </button>
+            </div>
+
+            {teamEditorOpen && (
+              <section className="team-editor-card">
+                <div className="team-editor-header">
+                  <h2>{editingTeam ? `Editar equipe: ${editingTeam.name}` : "Criar nova equipe"}</h2>
+                  <button type="button" className="btn-sm ghost" onClick={resetTeamForm}>
+                    Fechar
                   </button>
-                )}
-              </form>
-            </section>
-
-            {renderSaveBar(true)}
-
-            {/* TABELA GERAL DE ATENDENTES E LINKS INDIVIDUAIS */}
-            <section className="panel-card">
-              <div className="panel-row">
-                <h2>Todos os atendentes e links individuais</h2>
-                <button
-                  disabled={busy || refreshingStats}
-                  onClick={() => refreshLiveStats(true)}
-                >
-                  {refreshingStats ? "Atualizando…" : "↻ Atualizar contadores"}
-                </button>
-              </div>
-              {!agents.length ? (
-                <p>
-                  Nenhum atendente cadastrado. Adicione um número para iniciar a
-                  distribuição.
-                </p>
-              ) : (
-                <div className="panel-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Ordem</th>
-                        <th>Nome / telefone</th>
-                        <th>Equipe atual</th>
-                        <th>Página Exclusiva (Link Individual)</th>
-                        <th>Status</th>
-                        <th>Atendimentos iniciados</th>
-                        <th>Encaminhamentos</th>
-                        <th>Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortedAgents.map((a) => {
-                        const counts = stats?.agents?.find(
-                          (v: any) => v.id === a.id,
-                        );
-                        const teamObj = a.team_id
-                          ? teams.find((t) => t.id === a.team_id)
-                          : null;
-                        const scopeRank =
-                          sortedAgents
-                            .filter((x) => (x.team_id || null) === (a.team_id || null))
-                            .findIndex((x) => x.id === a.id) + 1;
-                        const campaignUrl = `${origin}/atendimento${a.position}`;
-                        const isCopied = copiedLink === a.id;
-                        const shareCount = phoneScopeCounts.get(a.phone) || 1;
-                        return (
-                          <tr key={a.id}>
-                            <td>
-                              <strong>{scopeRank}º</strong>
-                              <small>ID #{a.position}</small>
-                            </td>
-                            <td>
-                              <strong>{a.name}</strong>
-                              <small>{formatDisplayPhone(a.phone)}</small>
-                              {shareCount > 1 && (
-                                <small style={{ color: "#38bdf8" }}>
-                                  Em {shareCount} links
-                                </small>
-                              )}
-                            </td>
-                            <td>
-                              <span className={`team-badge ${teamObj ? "" : "general"}`}>
-                                {teamObj ? `${teamObj.name} (/${teamObj.slug})` : "Site Principal (/)"}
-                              </span>
-                            </td>
-                            <td>
-                              <div className="campaign-box">
-                                <span className="campaign-url">{campaignUrl}</span>
-                                <div className="campaign-actions">
-                                  <button
-                                    type="button"
-                                    className={`campaign-btn ${isCopied ? "copied" : ""}`}
-                                    onClick={() => copyLink(campaignUrl, a.id)}
-                                    title="Copiar URL para anunciar em campanhas"
-                                  >
-                                    {isCopied ? "✓ Copiado!" : "Copiar Link"}
-                                  </button>
-                                  <a
-                                    href={`/atendimento${a.position}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="campaign-btn"
-                                    style={{ textDecoration: "none" }}
-                                  >
-                                    Visualizar ↗
-                                  </a>
-                                </div>
-                                <span className="campaign-tag">
-                                  100% exclusivo para {a.name} (passa por /contato)
-                                </span>
-                              </div>
-                            </td>
-                            <td>
-                              <span className={a.active ? "active" : "paused"}>
-                                {a.active ? "Ativo" : "Pausado"}
-                              </span>
-                            </td>
-                            <td>{counts?.new_clients ?? 0}</td>
-                            <td>{counts?.deliveries ?? 0}</td>
-                            <td>
-                              <div className="panel-actions">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditing(a);
-                                    setName(a.name);
-                                    setPhone(a.phone);
-                                    setAgentTeamId(a.team_id || "");
-                                  }}
-                                >
-                                  Editar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleAgentActive(a)}
-                                >
-                                  {a.active ? "Pausar" : "Ativar"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="danger"
-                                  onClick={() => deleteAgentStage(a)}
-                                >
-                                  Excluir
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
                 </div>
-              )}
-              <p className="panel-note">
-                Qualquer alteração feita acima (criar equipe, arrastar número, pausar ou editar) precisa clicar em <strong>Salvar alterações</strong> para entrar no ar.
-              </p>
-            </section>
+                <form
+                  className="team-editor-grid"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    stageSaveTeam();
+                  }}
+                >
+                  <label>
+                    Nome da equipe
+                    <input
+                      placeholder="Ex: Equipe 2, Equipe 3, Consignado"
+                      value={teamName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTeamName(val);
+                        if (!teamSlugTouched && !editingTeam) {
+                          setTeamSlug(suggestTeamSlug(val));
+                        }
+                      }}
+                      required
+                      maxLength={80}
+                    />
+                  </label>
+                  <label>
+                    URL ({origin}/{teamSlug || "equipe2"})
+                    <input
+                      placeholder="equipe2"
+                      value={teamSlug}
+                      onChange={(e) => {
+                        setTeamSlugTouched(true);
+                        setTeamSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
+                      }}
+                      required
+                      maxLength={49}
+                    />
+                  </label>
+                  <label>
+                    Lote (por vez)
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={teamBatch}
+                      onChange={(e) => setTeamBatch(Number(e.target.value))}
+                    />
+                  </label>
+                  <label>
+                    Origem dos números
+                    <select
+                      value={teamSyncMode}
+                      onChange={(e) => setTeamSyncMode(e.target.value as SyncMode)}
+                    >
+                      <option value="independent">Lista própria (manual)</option>
+                      <option value="general_reverse">Espelho do Site Principal (de trás pra frente)</option>
+                      <option value="general_same">Espelho do Site Principal (mesma ordem)</option>
+                    </select>
+                  </label>
+                  <div className="team-editor-actions">
+                    <button type="submit" className="primary">
+                      {editingTeam ? "Aplicar" : "Criar equipe"}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
+
+            {/* Equipes estritamente separadas */}
+            <div className="team-workspaces">
+              {(activeTeamTab === "all" || activeTeamTab === "__general__") && renderGeneralWorkspace()}
+              {teams
+                .filter((t) => activeTeamTab === "all" || activeTeamTab === t.id)
+                .map((t) => renderCreatedTeamWorkspace(t))}
+            </div>
+
             {!!stats?.agents?.some((a: any) => a.deleted) && (
-              <section className="panel-card">
-                <h2>Histórico de atendentes excluídos</h2>
+              <section className="panel-card" style={{ marginTop: 22 }}>
+                <h2 style={{ fontSize: 15, margin: "0 0 10px", color: "#f8fafc" }}>
+                  Histórico de atendentes excluídos
+                </h2>
                 {stats.agents
                   .filter((a: any) => a.deleted)
                   .map((a: any) => (
-                    <p key={a.id}>
+                    <p key={a.id} style={{ fontSize: 12, color: "#94a3b8", margin: "4px 0" }}>
                       {a.name}: {a.new_clients} atendimentos iniciados · {a.deliveries}{" "}
                       encaminhamentos no período.
                     </p>
