@@ -89,31 +89,37 @@ export default function AttendantRedirect() {
         if (data.teamName) setTeamName(data.teamName);
         if (data.isDirect) setIsDirect(true);
         await trackAttendantEntry(data);
-        if (alive && !opening.current) {
-          opening.current = true;
-          if (isEmbedded) {
-            try {
-              const targetUrl = isMobile ? data.appHref : data.href;
-              window.top?.location.assign(targetUrl);
-            } catch {
-              // Iframe sandbox blocks top navigation; direct user-tap buttons below remain available.
-            }
-            setHandedOff(true);
-          } else if (isMobile && data.appHref) {
-            // Prefer native WhatsApp URI directly on iPhone/Safari/Android to avoid web interstitial blocking.
-            window.location.href = data.appHref;
-            fallbackTimerRef.current = window.setTimeout(() => {
-              if (!document.hidden) {
-                setHandedOff(true);
-                window.location.assign(data.href);
-              }
-            }, 950);
-          } else {
-            window.location.assign(data.href);
-            fallbackTimerRef.current = window.setTimeout(() => {
-              if (!document.hidden) setHandedOff(true);
-            }, 1000);
+        if (!alive || opening.current) return;
+
+        // Give the visitor a brief moment (~2.5s) to read the notice before opening WhatsApp.
+        await new Promise<void>((resolve) => {
+          fallbackTimerRef.current = window.setTimeout(resolve, 2500);
+        });
+        if (!alive || opening.current) return;
+
+        opening.current = true;
+        if (isEmbedded) {
+          try {
+            const targetUrl = isMobile ? data.appHref : data.href;
+            window.top?.location.assign(targetUrl);
+          } catch {
+            // Iframe sandbox blocks top navigation; direct user-tap buttons below remain available.
           }
+          setHandedOff(true);
+        } else if (isMobile && data.appHref) {
+          // Prefer native WhatsApp URI directly on iPhone/Safari/Android to avoid web interstitial blocking.
+          window.location.href = data.appHref;
+          fallbackTimerRef.current = window.setTimeout(() => {
+            if (!document.hidden) {
+              setHandedOff(true);
+              window.location.assign(data.href);
+            }
+          }, 950);
+        } else {
+          window.location.assign(data.href);
+          fallbackTimerRef.current = window.setTimeout(() => {
+            if (!document.hidden) setHandedOff(true);
+          }, 1000);
         }
       } catch (e: any) {
         if (alive) {
@@ -127,7 +133,13 @@ export default function AttendantRedirect() {
         }
       }
     })();
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      if (fallbackTimerRef.current !== null) {
+        window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerRef.current = null;
+      }
+    };
   }, [attempt, isEmbedded, isMobile]);
 
   const linkTarget = isEmbedded ? "_top" : undefined;
@@ -172,20 +184,15 @@ export default function AttendantRedirect() {
         <h1 className="text-2xl font-bold mb-3">
           {error
             ? "Não conseguimos conectar agora"
-            : href
-            ? "Abrindo seu WhatsApp"
-            : isDirect && agentName
-            ? `Conectando com ${agentName}`
-            : teamName
-            ? `Conectando à ${teamName}`
-            : "Conectando ao atendimento"}
+            : "Olá! Para dar continuidade na sua solicitação de crédito"}
         </h1>
         <p role={error ? "alert" : "status"} aria-live="polite" className="text-slate-300 leading-relaxed mb-6">
-          {error || (isDirect && agentName
-            ? `Direcionando você para o WhatsApp cadastrado para ${agentName}. Sua simulação está pronta para revisão antes do envio.`
-            : teamName
-            ? `Direcionando você para o WhatsApp de um atendente cadastrado na ${teamName}. Sua mensagem está pronta para revisão antes do envio.`
-            : "Direcionando você para o WhatsApp de um atendente cadastrado neste canal. Sua mensagem está pronta para revisão antes do envio.")}
+          {error ||
+            (isDirect && agentName
+              ? `Você está sendo direcionado(a) para o atendente ${agentName}. Aguarde...`
+              : teamName
+              ? `Você está sendo direcionado(a) para um de nossos atendentes da ${teamName}. Aguarde...`
+              : "Você está sendo direcionado(a) para um de nossos atendentes. Aguarde...")}
         </p>
         {/* Pixel de conversão ativado automaticamente nesta página (/contato) */}
         {primaryHref && (
@@ -210,15 +217,15 @@ export default function AttendantRedirect() {
         )}
         {href && (
           <p className="text-xs text-slate-400 mt-3">
-            Se o aplicativo não abrir automaticamente, toque no botão acima para abrir direto no WhatsApp.
+            Se o WhatsApp não abrir automaticamente em instantes, toque no botão acima.
           </p>
         )}
         {error && <button onClick={() => setAttempt(v => v + 1)} className="w-full rounded-xl bg-blue-600 px-5 py-4 font-bold hover:bg-blue-500">Tentar novamente</button>}
-        {error && <a href="https://zmscd.online/" className="block mt-4 underline text-blue-200">Voltar à página inicial da ZM SCD</a>}
+        {error && <a href="/simulacao" className="inline-block mt-4 text-sm text-slate-300 underline">Voltar ao simulador</a>}
+        {error && <a href="https://zmscd.online/" className="block mt-3 underline text-blue-200">Voltar à página inicial da ZM SCD</a>}
         <p className="mt-5 text-[11px] text-slate-400 leading-relaxed border-t border-white/10 pt-4">
           Página sob responsabilidade de ZM SOCIEDADE DE CREDITO DIRETO SA (CNPJ 49.947.715/0001-45). O envio da simulação no WhatsApp ocorre apenas com sua confirmação; a análise cadastral, a apresentação do CET na proposta individual e a eventual concessão de crédito cabem à instituição financeira responsável, para maiores de 18 anos e sem cobrança antecipada.
         </p>
-        <a href="/simulacao" className="inline-block mt-4 text-sm text-slate-300 underline">Voltar ao simulador</a>
       </section>
     </main>
   );
