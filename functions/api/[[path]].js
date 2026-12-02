@@ -1192,10 +1192,10 @@ async function handle({ request, env, params }) {
         fail("Dados de salvamento inválidos.");
 
       const existingRes = await db.batch([
-        sql("SELECT id, sync_mode, cursor_agent FROM teams WHERE deleted=0"),
+        sql("SELECT id, sync_mode, cursor_agent, batch_size FROM teams WHERE deleted=0"),
         sql("SELECT id, position, team_id, active FROM agents WHERE deleted=0 ORDER BY position, id"),
         sql("SELECT COALESCE(MAX(position),0) AS max_pos FROM agents"),
-        sql("SELECT cursor_agent FROM settings WHERE id=1"),
+        sql("SELECT cursor_agent, batch_size FROM settings WHERE id=1"),
       ]);
       const existingTeamMap = new Map(
         (existingRes[0].results || []).map((r) => [r.id, r]),
@@ -1315,24 +1315,56 @@ async function handle({ request, env, params }) {
       }
 
       const afterScopeRows = buildScopeRows(normalizedAgents);
-      const scopeReorderedOrCursorMoved = (scopeKey, currentCursor) => {
+      const resolveCursorAfterSave = (
+        scopeKey,
+        currentCursor,
+        targetBatchSize,
+        { forceReset = false, reverse = false } = {},
+      ) => {
+        if (forceReset || !currentCursor) {
+          return { change: forceReset && !!currentCursor, cursorAgent: null, used: 0 };
+        }
         const prevIds = beforeScopeRows.get(scopeKey) || [];
         const nextIds = afterScopeRows.get(scopeKey) || [];
-        const prevSet = new Set(prevIds);
         const nextSet = new Set(nextIds);
-        if (currentCursor && !nextSet.has(currentCursor)) return true;
-        const prevKept = prevIds.filter((id) => nextSet.has(id)).join(",");
-        const nextKept = nextIds.filter((id) => prevSet.has(id)).join(",");
-        return prevKept !== nextKept;
+        if (nextSet.has(currentCursor)) {
+          return { change: false, cursorAgent: currentCursor, used: null };
+        }
+        const idx = prevIds.indexOf(currentCursor);
+        if (idx !== -1) {
+          if (reverse) {
+            for (let i = idx + 1; i < prevIds.length; i++) {
+              if (nextSet.has(prevIds[i])) {
+                return { change: true, cursorAgent: prevIds[i], used: targetBatchSize };
+              }
+            }
+          } else {
+            for (let i = idx - 1; i >= 0; i--) {
+              if (nextSet.has(prevIds[i])) {
+                return { change: true, cursorAgent: prevIds[i], used: targetBatchSize };
+              }
+            }
+          }
+        }
+        return { change: true, cursorAgent: null, used: 0 };
       };
-      const generalResetCursor = scopeReorderedOrCursorMoved("__general__", existingSettingsCursor);
+      const generalCursorResolution = resolveCursorAfterSave(
+        "__general__",
+        existingSettingsCursor,
+        batchSize,
+      );
 
       const keptTeamIds = new Set(normalizedTeams.filter((t) => t.isExisting).map((t) => t.id));
       const keptAgentIds = new Set(normalizedAgents.filter((a) => a.isExisting).map((a) => a.id));
 
       const stmts = [
-        generalResetCursor
-          ? sql("UPDATE settings SET batch_size=?, cursor_agent=NULL, used=0 WHERE id=1", batchSize)
+        generalCursorResolution.change
+          ? sql(
+              "UPDATE settings SET batch_size=?, cursor_agent=?, used=? WHERE id=1",
+              batchSize,
+              generalCursorResolution.cursorAgent,
+              generalCursorResolution.used,
+            )
           : sql("UPDATE settings SET batch_size=? WHERE id=1", batchSize),
       ];
 
@@ -1357,7 +1389,7 @@ async function handle({ request, env, params }) {
         }
       }
 
-      // 3. Upsert teams (resetting cursor only when order/sync_mode changed or cursor left scope)
+      // 3. Upsert teams (preserve cursor when reordering/unpausing so round-robin never jumps back to #1)
       const now = Date.now();
       for (const t of normalizedTeams) {
         if (t.isExisting) {
@@ -1365,20 +1397,26 @@ async function handle({ request, env, params }) {
           const prevSync = normalizeSyncMode(prevTeamRow?.sync_mode);
           const isMirrored =
             t.sync_mode === "general_same" || t.sync_mode === "general_reverse";
-          const teamResetCursor =
-            prevSync !== t.sync_mode ||
-            (isMirrored
-              ? scopeReorderedOrCursorMoved("__general__", prevTeamRow?.cursor_agent || null)
-              : scopeReorderedOrCursorMoved(t.id, prevTeamRow?.cursor_agent || null));
+          const teamCursorResolution = resolveCursorAfterSave(
+            isMirrored ? "__general__" : t.id,
+            prevTeamRow?.cursor_agent || null,
+            t.batch_size,
+            {
+              forceReset: prevSync !== t.sync_mode,
+              reverse: t.sync_mode === "general_reverse",
+            },
+          );
           stmts.push(
-            teamResetCursor
+            teamCursorResolution.change
               ? sql(
-                  "UPDATE teams SET name=?,slug=?,batch_size=?,active=?,sync_mode=?,cursor_agent=NULL,used=0 WHERE id=? AND deleted=0",
+                  "UPDATE teams SET name=?,slug=?,batch_size=?,active=?,sync_mode=?,cursor_agent=?,used=? WHERE id=? AND deleted=0",
                   t.name,
                   t.slug,
                   t.batch_size,
                   t.active,
                   t.sync_mode,
+                  teamCursorResolution.cursorAgent,
+                  teamCursorResolution.used,
                   t.id,
                 )
               : sql(
@@ -1643,9 +1681,7 @@ async function handle({ request, env, params }) {
         id,
       ).first();
       const nextActive = data.active ? 1 : 0;
-      const scopeOrPositionChanged =
-        prev &&
-        (prev.position !== data.position || (prev.team_id || null) !== teamId);
+      const teamChanged = prev && (prev.team_id || null) !== teamId;
       const putStmts = [
         sql(
           "UPDATE agents SET name=?,phone=?,active=?,position=?,team_id=? WHERE id=? AND deleted=0",
@@ -1657,18 +1693,14 @@ async function handle({ request, env, params }) {
           id,
         ),
       ];
-      if (scopeOrPositionChanged) {
-        if (!prev.team_id || !teamId) {
-          putStmts.push(sql("UPDATE settings SET cursor_agent=NULL, used=0 WHERE id=1"));
+      if (teamChanged) {
+        if (!prev.team_id) {
+          putStmts.push(sql("UPDATE settings SET cursor_agent=NULL, used=0 WHERE id=1 AND cursor_agent=?", id));
           putStmts.push(
-            sql("UPDATE teams SET cursor_agent=NULL, used=0 WHERE deleted=0 AND sync_mode IN ('general_same','general_reverse')"),
+            sql("UPDATE teams SET cursor_agent=NULL, used=0 WHERE deleted=0 AND sync_mode IN ('general_same','general_reverse') AND cursor_agent=?", id),
           );
-        }
-        if (prev.team_id) {
-          putStmts.push(sql("UPDATE teams SET cursor_agent=NULL, used=0 WHERE id=?", prev.team_id));
-        }
-        if (teamId && teamId !== prev.team_id) {
-          putStmts.push(sql("UPDATE teams SET cursor_agent=NULL, used=0 WHERE id=?", teamId));
+        } else {
+          putStmts.push(sql("UPDATE teams SET cursor_agent=NULL, used=0 WHERE id=? AND cursor_agent=?", prev.team_id, id));
         }
       }
       await db.batch(putStmts);

@@ -1551,3 +1551,72 @@ test("stats.channelAgentStats separa contadores por canal/equipe inclusive em eq
   assert.equal(anaMirrorLeads.total, 2);
   assert.ok(anaMirrorLeads.leads.every((l) => l.team_id === mirrorTeam.id && l.agent_id === ana.id));
 });
+
+test("voltar/reordenar números no painel e apertar em salvar preserva o cursor sem voltar para o 1º (Juliano)", async (t) => {
+  const s = await setup(t);
+
+  const init = await s.admin("save", "POST", {
+    batchSize: 10,
+    teams: [],
+    agents: [
+      { id: "temp-1", name: "Juliano", phone: "11999990001", position: 1, active: true, team_id: null },
+      { id: "temp-2", name: "Maria", phone: "11999990002", position: 2, active: true, team_id: null },
+      { id: "temp-3", name: "João", phone: "11999990003", position: 3, active: true, team_id: null },
+      { id: "temp-4", name: "Carlos", phone: "11999990004", position: 4, active: false, team_id: null },
+      { id: "temp-5", name: "Ana", phone: "11999990005", position: 5, active: false, team_id: null },
+    ],
+  });
+  assert.equal(init.status, 200);
+  const byName = (name, list = init.data.agents) => list.find((a) => a.name === name);
+
+  // Juliano recebe 10, Maria recebe 10, João recebe 4 (cursor fica em João 4/10)
+  for (let i = 0; i < 10; i++) assert.equal((await s.route(await s.visitor())).data.name, "Juliano");
+  for (let i = 0; i < 10; i++) assert.equal((await s.route(await s.visitor())).data.name, "Maria");
+  for (let i = 0; i < 4; i++) assert.equal((await s.route(await s.visitor())).data.name, "João");
+
+  // Reativa ("volta") Carlos e Ana e reordena Ana acima de Carlos, salvando via /api/admin/save
+  const saveRes = await s.admin("save", "POST", {
+    batchSize: 10,
+    teams: [],
+    agents: [
+      { ...byName("Juliano"), position: 1, active: true },
+      { ...byName("Maria"), position: 2, active: true },
+      { ...byName("João"), position: 3, active: true },
+      { ...byName("Ana"), position: 4, active: true },
+      { ...byName("Carlos"), position: 5, active: true },
+    ],
+  });
+  assert.equal(saveRes.status, 200);
+
+  // Cursor NÃO volta para Juliano: continua em João (4/10, faltam 6) e próximo é Ana
+  let st = (await s.admin("stats?period=today")).data;
+  assert.equal(st.queues.general.receivingNow.name, "João");
+  assert.equal(st.queues.general.receivingNow.usedInBatch, 4);
+  assert.equal(st.queues.general.receivingNow.remainingToSwitch, 6);
+  assert.equal(st.queues.general.nextUp.name, "Ana");
+
+  // Completa os 6 restantes de João -> 10 para Ana -> 10 para Carlos -> só então volta para Juliano (11, 12...)
+  for (let i = 0; i < 6; i++) assert.equal((await s.route(await s.visitor())).data.name, "João");
+  for (let i = 0; i < 10; i++) assert.equal((await s.route(await s.visitor())).data.name, "Ana");
+  for (let i = 0; i < 10; i++) assert.equal((await s.route(await s.visitor())).data.name, "Carlos");
+  assert.equal((await s.route(await s.visitor())).data.name, "Juliano");
+
+  // Remove o cursor atual (Juliano no 1º lote da 2ª remessa? Não: move/remove Maria enquanto está em Maria):
+  // testa remoção do cursor atual (Maria após 10 de Juliano) -> deve seguir para João sem voltar para Juliano
+  for (let i = 0; i < 9; i++) assert.equal((await s.route(await s.visitor())).data.name, "Juliano");
+  assert.equal((await s.route(await s.visitor())).data.name, "Maria"); // Maria 1/10 (cursor = Maria)
+
+  const afterRemoveMaria = await s.admin("save", "POST", {
+    batchSize: 10,
+    teams: [],
+    agents: [
+      { ...byName("Juliano", saveRes.data.agents), position: 1, active: true },
+      { ...byName("João", saveRes.data.agents), position: 3, active: true },
+      { ...byName("Ana", saveRes.data.agents), position: 4, active: true },
+      { ...byName("Carlos", saveRes.data.agents), position: 5, active: true },
+    ],
+  });
+  assert.equal(afterRemoveMaria.status, 200);
+  assert.equal((await s.route(await s.visitor())).data.name, "João");
+});
+

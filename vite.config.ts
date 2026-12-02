@@ -745,33 +745,65 @@ function devApiPlugin() {
 
           newAgents.sort((a: any, b: any) => (a.position - b.position) || String(a.id).localeCompare(String(b.id)));
           const afterScopeRows = buildDevScopeRows(newAgents);
-          const scopeReorderedOrCursorMoved = (scopeKey: string, currentCursor: string | null | undefined) => {
+          const resolveDevCursorAfterSave = (
+            scopeKey: string,
+            currentCursor: string | null | undefined,
+            currentUsed: number,
+            targetBatchSize: number,
+            { forceReset = false, reverse = false }: { forceReset?: boolean; reverse?: boolean } = {},
+          ) => {
+            if (forceReset || !currentCursor) {
+              return { cursorAgent: null as string | null, used: 0 };
+            }
             const prevIds = beforeScopeRows.get(scopeKey) || [];
             const nextIds = afterScopeRows.get(scopeKey) || [];
-            const prevSet = new Set(prevIds);
             const nextSet = new Set(nextIds);
-            if (currentCursor && !nextSet.has(currentCursor)) return true;
-            const prevKept = prevIds.filter((id: string) => nextSet.has(id)).join(',');
-            const nextKept = nextIds.filter((id: string) => prevSet.has(id)).join(',');
-            return prevKept !== nextKept;
+            if (nextSet.has(currentCursor)) {
+              return { cursorAgent: currentCursor, used: currentUsed };
+            }
+            const idx = prevIds.indexOf(currentCursor);
+            if (idx !== -1) {
+              if (reverse) {
+                for (let i = idx + 1; i < prevIds.length; i++) {
+                  if (nextSet.has(prevIds[i])) {
+                    return { cursorAgent: prevIds[i], used: targetBatchSize };
+                  }
+                }
+              } else {
+                for (let i = idx - 1; i >= 0; i--) {
+                  if (nextSet.has(prevIds[i])) {
+                    return { cursorAgent: prevIds[i], used: targetBatchSize };
+                  }
+                }
+              }
+            }
+            return { cursorAgent: null as string | null, used: 0 };
           };
 
-          if (scopeReorderedOrCursorMoved('__general__', state.generalCursorAgent)) {
-            state.generalCursorAgent = null;
-            state.generalUsed = 0;
-          }
+          const resolvedGeneral = resolveDevCursorAfterSave(
+            '__general__',
+            state.generalCursorAgent,
+            Number(state.generalUsed || 0),
+            nextBatch,
+          );
+          state.generalCursorAgent = resolvedGeneral.cursorAgent;
+          state.generalUsed = resolvedGeneral.used;
+
           for (const t of newTeams) {
             const prevT = state.devTeams.find((x: any) => x.id === t.id);
             const isMirrored = t.sync_mode === 'general_same' || t.sync_mode === 'general_reverse';
-            if (
-              normalizeSync(prevT?.sync_mode) !== t.sync_mode ||
-              (isMirrored
-                ? scopeReorderedOrCursorMoved('__general__', t.cursorAgent)
-                : scopeReorderedOrCursorMoved(t.id, t.cursorAgent))
-            ) {
-              t.cursorAgent = null;
-              t.used = 0;
-            }
+            const resolvedTeam = resolveDevCursorAfterSave(
+              isMirrored ? '__general__' : t.id,
+              t.cursorAgent,
+              Number(t.used || 0),
+              t.batch_size,
+              {
+                forceReset: normalizeSync(prevT?.sync_mode) !== t.sync_mode,
+                reverse: t.sync_mode === 'general_reverse',
+              },
+            );
+            t.cursorAgent = resolvedTeam.cursorAgent;
+            t.used = resolvedTeam.used;
           }
 
           state.batchSize = nextBatch;
@@ -987,7 +1019,6 @@ function devApiPlugin() {
               res.end(JSON.stringify({ error: "Esse telefone já está cadastrado nessa equipe." }));
               return;
             }
-            const prevPos = agent.position;
             const prevTeam = agent.team_id || null;
             const nextActive = data.active ? 1 : 0;
             const nextPos = Number.isInteger(data.position) ? data.position : agent.position;
@@ -996,9 +1027,8 @@ function devApiPlugin() {
             agent.active = nextActive;
             agent.position = nextPos;
             agent.team_id = nextTeam;
-            if (prevPos !== nextPos || prevTeam !== nextTeam) {
-              resetScopeCursor(prevTeam);
-              if (nextTeam !== prevTeam) resetScopeCursor(nextTeam);
+            if (prevTeam !== nextTeam) {
+              resetScopeCursorIfAgentLeft(prevTeam, agent.id);
             }
             persistState();
             res.end(JSON.stringify({ ok: true }));
