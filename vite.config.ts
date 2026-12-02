@@ -46,17 +46,107 @@ function normalizeDevPhone(input: any) {
   return n;
 }
 
+function normalizeDevClientName(input: any) {
+  const cleaned = String(input || '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length < 2 || cleaned.length > 80) return null;
+  return cleaned;
+}
+
+function normalizeDevClientPhone(input: any) {
+  const n = normalizeDevPhone(input);
+  if (!n || /^(\d)\1+$/.test(n.slice(2)) || /^(\d)\1+$/.test(n.slice(4))) return null;
+  return n;
+}
+
+function normalizeDevSimProfile(input: any): { ok: boolean; value: string | null } {
+  if (input === undefined || input === null || String(input).trim() === '') return { ok: true, value: null };
+  const p = String(input).trim().toUpperCase();
+  if (p !== 'PF' && p !== 'PJ') return { ok: false, value: null };
+  return { ok: true, value: p };
+}
+
+function normalizeDevSimAmount(input: any): { ok: boolean; value: number | null } {
+  if (input === undefined || input === null || input === '') return { ok: true, value: null };
+  const n = Number(input);
+  if (!Number.isFinite(n) || n < 100 || n > 10000000) return { ok: false, value: null };
+  return { ok: true, value: Math.round(n * 100) / 100 };
+}
+
+function normalizeDevSimTerm(input: any): { ok: boolean; value: number | null } {
+  if (input === undefined || input === null || input === '') return { ok: true, value: null };
+  const n = Number(input);
+  if (!Number.isInteger(n) || n < 1 || n > 480) return { ok: false, value: null };
+  return { ok: true, value: n };
+}
+
+function normalizeDevSimInstallment(input: any): { ok: boolean; value: number | null } {
+  if (input === undefined || input === null || input === '') return { ok: true, value: null };
+  const n = Number(input);
+  if (!Number.isFinite(n) || n <= 0 || n > 10000000) return { ok: false, value: null };
+  return { ok: true, value: Math.round(n * 100) / 100 };
+}
+
 function devApiPlugin() {
   const VALID_SYNC_MODES = new Set(['independent', 'general_same', 'general_reverse']);
   const normalizeSync = (v: any) => (VALID_SYNC_MODES.has(v) ? v : 'independent');
 
-  const getSpDayKey = () =>
+  const getSpDayKey = (ts = Date.now()) =>
     new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/Sao_Paulo',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
-    }).format(Date.now());
+    }).format(ts);
+
+  const spRangeStart = (days: number, now = Date.now()) => {
+    const day = getSpDayKey(now);
+    const midnight = new Date(`${day}T00:00:00-03:00`).getTime();
+    return midnight - (days - 1) * 86400000;
+  };
+
+  const isValidIsoDate = (s: any) => {
+    if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    const [y, m, d] = s.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+  };
+
+  const resolveDevWindow = (period: string, startStr: string | null, endStr: string | null, now = Date.now()) => {
+    const todayStart = spRangeStart(1, now);
+    const yesterdayStart = todayStart - 86400000;
+    const todayKey = getSpDayKey(now);
+    if (period === 'today') return { key: 'today', start: todayStart, end: now + 1, startDate: todayKey, endDate: todayKey };
+    if (period === 'yesterday') {
+      const yKey = getSpDayKey(yesterdayStart + 43200000);
+      return { key: 'yesterday', start: yesterdayStart, end: todayStart, startDate: yKey, endDate: yKey };
+    }
+    if (period === '7' || period === '15' || period === '30') {
+      const s = spRangeStart(Number(period), now);
+      return { key: period, start: s, end: now + 1, startDate: getSpDayKey(s + 43200000), endDate: todayKey };
+    }
+    if (period === 'total') return { key: 'total', start: 0, end: now + 1, startDate: null, endDate: todayKey };
+    if (period === 'custom') {
+      const s = String(startStr || '').trim();
+      const e = String(endStr || '').trim();
+      if (!isValidIsoDate(s) || !isValidIsoDate(e)) {
+        return { error: 'Informe datas inicial e final válidas para o período personalizado.' };
+      }
+      if (s > e) {
+        return { error: 'A data inicial não pode ser maior que a data final.' };
+      }
+      return {
+        key: 'custom',
+        start: new Date(`${s}T00:00:00-03:00`).getTime(),
+        end: new Date(`${e}T00:00:00-03:00`).getTime() + 86400000,
+        startDate: s,
+        endDate: e,
+      };
+    }
+    return { error: 'Período inválido.' };
+  };
 
   const defaultState = () => ({
     devTeams: [
@@ -71,6 +161,26 @@ function devApiPlugin() {
     generalUsed: 0,
     dayKey: getSpDayKey(),
     devDeliveries: {} as Record<string, number>,
+    devLeads: [] as Array<{
+      id: string;
+      visitor_id: string;
+      agent_id: string;
+      agent_name: string;
+      agent_phone: string;
+      client_name: string | null;
+      client_phone: string | null;
+      client_profile: string | null;
+      sim_amount: number | null;
+      sim_term: number | null;
+      sim_installment: number | null;
+      copied_at: number | null;
+      team_id: string | null;
+      team_name: string | null;
+      team_slug: string | null;
+      route_source: string;
+      created_at: number;
+      first_delivery: number;
+    }>,
     devSessions: [] as Array<{ token: string; expires: number }>,
   });
 
@@ -83,6 +193,7 @@ function devApiPlugin() {
             ...defaultState(),
             ...parsed,
             devDeliveries: parsed.devDeliveries && typeof parsed.devDeliveries === 'object' ? parsed.devDeliveries : {},
+            devLeads: Array.isArray(parsed.devLeads) ? parsed.devLeads : [],
             devSessions: Array.isArray(parsed.devSessions) ? parsed.devSessions : [],
           };
         }
@@ -292,10 +403,46 @@ function devApiPlugin() {
 
         if (pathname === '/api/route' && req.method === 'POST') {
           const data = await readJson(req);
+          const hasClientName = data.clientName !== undefined && data.clientName !== null && String(data.clientName).trim() !== '';
+          const hasClientPhone = data.clientPhone !== undefined && data.clientPhone !== null && String(data.clientPhone).trim() !== '';
+          if (data.clientName !== undefined && data.clientName !== null && !hasClientName) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Informe seu nome completo (mínimo 2 caracteres).' }));
+            return;
+          }
+          if (data.clientPhone !== undefined && data.clientPhone !== null && !hasClientPhone) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Informe um número de WhatsApp brasileiro válido com DDD.' }));
+            return;
+          }
+          const clientName = hasClientName ? normalizeDevClientName(data.clientName) : null;
+          const clientPhone = hasClientPhone ? normalizeDevClientPhone(data.clientPhone) : null;
+          const profRes = normalizeDevSimProfile(data.clientProfile);
+          const amtRes = normalizeDevSimAmount(data.simAmount);
+          const termRes = normalizeDevSimTerm(data.simTerm);
+          const instRes = normalizeDevSimInstallment(data.simInstallment);
+          if (hasClientName && !clientName) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Informe seu nome completo (mínimo 2 caracteres).' }));
+            return;
+          }
+          if (hasClientPhone && !clientPhone) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Informe um número de WhatsApp brasileiro válido com DDD.' }));
+            return;
+          }
+          if (!profRes.ok || !amtRes.ok || !termRes.ok || !instRes.ok) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Dados da simulação inválidos.' }));
+            return;
+          }
+
           let selected: any;
           let teamObj: any = null;
           const specificAgent = data.agent ? String(data.agent).trim() : null;
           const specificTeam = data.team ? String(data.team).trim() : null;
+          const visitorId = String(data.handoffId || crypto.randomUUID());
+          const existingLead = state.devLeads.find((l: any) => l.visitor_id === visitorId);
 
           if (specificAgent) {
             const ordinalMatch = specificAgent.match(/^(?:atendimento|atendente)?([1-9]\d*)$/i);
@@ -320,7 +467,6 @@ function devApiPlugin() {
             }
             ensureTodayCounters();
             state.devDeliveries[found.id] = (state.devDeliveries[found.id] || 0) + 1;
-            persistState();
             selected = found;
           } else if (specificTeam) {
             teamObj = state.devTeams.find((t: any) => !t.deleted && (t.id === specificTeam || t.slug.toLowerCase() === specificTeam.toLowerCase()));
@@ -344,18 +490,21 @@ function devApiPlugin() {
               res.end(JSON.stringify({ error: `Nenhum atendente disponível na equipe ${teamObj.name} no momento.` }));
               return;
             }
-            const pick = selectOrderedAgent(
-              teamObj.id,
-              pool,
-              teamObj.cursorAgent,
-              Number(teamObj.used || 0),
-              Number(teamObj.batch_size || 1),
-              syncMode === 'general_reverse',
-            );
-            selected = pick.selected;
-            teamObj.cursorAgent = pick.nextCursor;
-            teamObj.used = pick.nextUsed;
-            persistState();
+            if (existingLead) {
+              selected = state.devAgents.find((a: any) => a.id === existingLead.agent_id && !a.deleted && a.active) || pool[0];
+            } else {
+              const pick = selectOrderedAgent(
+                teamObj.id,
+                pool,
+                teamObj.cursorAgent,
+                Number(teamObj.used || 0),
+                Number(teamObj.batch_size || 1),
+                syncMode === 'general_reverse',
+              );
+              selected = pick.selected;
+              teamObj.cursorAgent = pick.nextCursor;
+              teamObj.used = pick.nextUsed;
+            }
           } else {
             const pool = state.devAgents.filter((a: any) => !a.deleted && a.active && !a.team_id);
             if (!pool.length) {
@@ -363,26 +512,60 @@ function devApiPlugin() {
               res.end(JSON.stringify({ error: "Nenhum atendente disponível no momento." }));
               return;
             }
-            const pick = selectOrderedAgent(
-              '__general__',
-              pool,
-              state.generalCursorAgent,
-              Number(state.generalUsed || 0),
-              Number(state.batchSize || 1),
-              false,
-            );
-            selected = pick.selected;
-            state.generalCursorAgent = pick.nextCursor;
-            state.generalUsed = pick.nextUsed;
-            persistState();
+            if (existingLead) {
+              selected = state.devAgents.find((a: any) => a.id === existingLead.agent_id && !a.deleted && a.active) || pool[0];
+            } else {
+              const pick = selectOrderedAgent(
+                '__general__',
+                pool,
+                state.generalCursorAgent,
+                Number(state.generalUsed || 0),
+                Number(state.batchSize || 1),
+                false,
+              );
+              selected = pick.selected;
+              state.generalCursorAgent = pick.nextCursor;
+              state.generalUsed = pick.nextUsed;
+            }
           }
+
+          if (!existingLead) {
+            state.devLeads.unshift({
+              id: crypto.randomUUID(),
+              visitor_id: visitorId,
+              agent_id: selected.id,
+              agent_name: selected.name,
+              agent_phone: selected.phone,
+              client_name: clientName,
+              client_phone: clientPhone,
+              client_profile: profRes.value,
+              sim_amount: amtRes.value,
+              sim_term: termRes.value,
+              sim_installment: instRes.value,
+              copied_at: null,
+              team_id: teamObj ? teamObj.id : null,
+              team_name: teamObj ? teamObj.name : null,
+              team_slug: teamObj ? teamObj.slug : null,
+              route_source: specificAgent ? 'direct' : teamObj ? 'team' : 'general',
+              created_at: Date.now(),
+              first_delivery: 1,
+            });
+          } else {
+            if (clientName && !existingLead.client_name) existingLead.client_name = clientName;
+            if (clientPhone && !existingLead.client_phone) existingLead.client_phone = clientPhone;
+            if (profRes.value && !existingLead.client_profile) existingLead.client_profile = profRes.value;
+            if (amtRes.value !== null && existingLead.sim_amount == null) existingLead.sim_amount = amtRes.value;
+            if (termRes.value !== null && existingLead.sim_term == null) existingLead.sim_term = termRes.value;
+            if (instRes.value !== null && existingLead.sim_installment == null) existingLead.sim_installment = instRes.value;
+          }
+          persistState();
 
           res.end(JSON.stringify({
             phone: selected.phone,
             name: selected.name,
             ...(teamObj ? { teamName: teamObj.name, isTeam: true } : {}),
             eventId: 'dev-event-' + Date.now(),
-            trackContact: true,
+            trackContact: !existingLead,
             isDirect: !!specificAgent,
           }));
           return;
@@ -437,6 +620,7 @@ function devApiPlugin() {
           state.generalCursorAgent = null;
           state.generalUsed = 0;
           state.devDeliveries = {};
+          state.devLeads = [];
           state.devTeams.forEach((t: any) => { t.cursorAgent = null; t.used = 0; });
           persistState();
           res.end(JSON.stringify({ ok: true }));
@@ -822,9 +1006,104 @@ function devApiPlugin() {
           }
         }
 
+        if (pathname === '/api/admin/leads/mark-copied' && req.method === 'POST') {
+          const data = await readJson(req);
+          if (!Array.isArray(data.leadIds) || data.leadIds.length === 0 || data.leadIds.length > 500) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Selecione de 1 a 500 clientes.' }));
+            return;
+          }
+          const copied = data.copied === undefined ? true : data.copied;
+          if (typeof copied !== 'boolean') {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'Parâmetro de cópia inválido.' }));
+            return;
+          }
+          const idSet = new Set<string>();
+          for (const rawId of data.leadIds) {
+            if (typeof rawId !== 'string' || !/^[0-9a-f-]{36}$/i.test(rawId)) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: 'Identificador de cliente inválido.' }));
+              return;
+            }
+            idSet.add(rawId);
+          }
+          const ts = Date.now();
+          state.devLeads.forEach((l: any) => {
+            if (idSet.has(l.id)) {
+              l.copied_at = copied ? (l.copied_at ?? ts) : null;
+            }
+          });
+          persistState();
+          res.end(JSON.stringify({ ok: true, updatedIds: [...idSet], copiedAt: copied ? ts : null }));
+          return;
+        }
+
+        if (pathname === '/api/admin/leads' && req.method === 'GET') {
+          ensureTodayCounters();
+          const now = Date.now();
+          const selected = url.searchParams.get('period') || 'today';
+          const win: any = resolveDevWindow(selected, url.searchParams.get('startDate'), url.searchParams.get('endDate'), now);
+          if (win.error) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: win.error }));
+            return;
+          }
+          const agentIdFilter = String(url.searchParams.get('agentId') || '').trim();
+          const teamIdFilter = String(url.searchParams.get('teamId') || '').trim();
+          const statusFilter = String(url.searchParams.get('status') || 'all').trim();
+          const search = String(url.searchParams.get('search') || '').trim().toLowerCase();
+          const reqLimit = Math.max(1, Math.min(5000, Math.round(Number(url.searchParams.get('limit') || 1000))));
+
+          const filtered = state.devLeads.filter((l: any) => {
+            if (l.created_at < win.start || l.created_at >= win.end) return false;
+            if (agentIdFilter && l.agent_id !== agentIdFilter) return false;
+            if (teamIdFilter === '__general__' && (l.team_id || l.route_source === 'direct')) return false;
+            if (teamIdFilter === '__direct__' && l.route_source !== 'direct') return false;
+            if (teamIdFilter && teamIdFilter !== '__general__' && teamIdFilter !== '__direct__' && l.team_id !== teamIdFilter) return false;
+            if (statusFilter === 'uncopied' && l.copied_at) return false;
+            if (statusFilter === 'copied' && !l.copied_at) return false;
+            if (search) {
+              const hay = `${l.client_name || ''} ${l.client_phone || ''} ${l.agent_name || ''}`.toLowerCase();
+              if (!hay.includes(search)) return false;
+            }
+            return true;
+          });
+
+          res.end(JSON.stringify({
+            leads: filtered.slice(0, reqLimit),
+            total: filtered.length,
+            period: win.key,
+            startDate: win.startDate,
+            endDate: win.endDate,
+            timeZone: 'America/Sao_Paulo',
+            generatedAt: now,
+          }));
+          return;
+        }
+
         if (pathname === '/api/admin/stats') {
           ensureTodayCounters();
-          const totalToday = Object.values(state.devDeliveries).reduce((s: number, v: any) => s + Number(v || 0), 0);
+          const now = Date.now();
+          const selected = url.searchParams.get('period') || 'today';
+          const activeWin: any = resolveDevWindow(selected, url.searchParams.get('startDate'), url.searchParams.get('endDate'), now);
+          if (activeWin.error) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: activeWin.error }));
+            return;
+          }
+
+          const countRange = (s: number, e: number) =>
+            state.devLeads.filter((l: any) => l.created_at >= s && l.created_at < e).length;
+          const todayStart = spRangeStart(1, now);
+          const yesterdayStart = todayStart - 86400000;
+          const legacyToday = Object.values(state.devDeliveries).reduce((s: number, v: any) => s + Number(v || 0), 0);
+          const todayLeadCount = countRange(todayStart, now + 1);
+          const totalToday = Math.max(todayLeadCount, legacyToday);
+
+          const periodLeads = state.devLeads.filter((l: any) => l.created_at >= activeWin.start && l.created_at < activeWin.end);
+          const customTotal = activeWin.key === 'today' ? totalToday : periodLeads.length;
+
           const liveAgents = state.devAgents.filter((a: any) => !a.deleted);
           const generalScope = liveAgents.filter((a: any) => !a.team_id);
           const generalQueue = computeDevQueuePreview(
@@ -853,15 +1132,46 @@ function devApiPlugin() {
             );
           }
           res.end(JSON.stringify({
-            totals: { today: totalToday, yesterday: 0, '7': totalToday, '15': totalToday, '30': totalToday, total: totalToday },
+            totals: {
+              today: totalToday,
+              yesterday: countRange(yesterdayStart, todayStart),
+              '7': Math.max(countRange(spRangeStart(7, now), now + 1), totalToday),
+              '15': Math.max(countRange(spRangeStart(15, now), now + 1), totalToday),
+              '30': Math.max(countRange(spRangeStart(30, now), now + 1), totalToday),
+              total: Math.max(state.devLeads.length, totalToday),
+            },
+            customTotal,
             agents: state.devAgents.map((a: any) => {
-              const cnt = Number(state.devDeliveries[a.id] || 0);
-              return { id: a.id, name: a.name, phone: a.phone, active: a.active, deleted: a.deleted, team_id: a.team_id, deliveries: cnt, new_clients: cnt, today_deliveries: cnt };
+              const agentPeriodLeads = periodLeads.filter((l: any) => l.agent_id === a.id);
+              const todayCnt = Math.max(
+                state.devLeads.filter((l: any) => l.agent_id === a.id && l.created_at >= todayStart).length,
+                Number(state.devDeliveries[a.id] || 0),
+              );
+              const periodCnt = activeWin.key === 'today' ? Math.max(agentPeriodLeads.length, todayCnt) : agentPeriodLeads.length;
+              const identifiedCnt = agentPeriodLeads.filter((l: any) => !!l.client_phone).length;
+              const uncopiedCnt = agentPeriodLeads.filter((l: any) => !l.copied_at).length;
+              return {
+                id: a.id,
+                name: a.name,
+                phone: a.phone,
+                active: a.active,
+                deleted: a.deleted,
+                team_id: a.team_id,
+                deliveries: periodCnt,
+                new_clients: periodCnt,
+                identified_leads: identifiedCnt,
+                uncopied_leads: uncopiedCnt,
+                today_deliveries: todayCnt,
+              };
             }),
+            leads: periodLeads.slice(0, 500),
+            leadsTotal: periodLeads.length,
             queues: { general: generalQueue, teams: teamQueues },
-            period: url.searchParams.get('period') || 'today',
+            period: activeWin.key,
+            startDate: activeWin.startDate,
+            endDate: activeWin.endDate,
             timeZone: 'America/Sao_Paulo',
-            generatedAt: Date.now(),
+            generatedAt: now,
           }));
           return;
         }

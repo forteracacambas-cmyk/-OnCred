@@ -209,3 +209,69 @@ test("getFixedTeam rejeita UUIDs e dá prioridade para atendente fixo", () => {
   assert.equal(s.api.getFixedAgent(), "atendimento1");
   assert.equal(s.api.getFixedTeam(), undefined);
 });
+
+test("formatação e validação de WhatsApp brasileiro com prefixo +55", () => {
+  const s = browser();
+  assert.equal(s.api.formatBrazilianNationalPhoneInput("11988887777"), "(11) 98888-7777");
+  assert.equal(s.api.formatBrazilianNationalPhoneInput("5511988887777"), "(11) 98888-7777");
+  assert.equal(s.api.normalizeBrazilianWhatsApp("(11) 98888-7777"), "5511988887777");
+  assert.equal(s.api.normalizeBrazilianWhatsApp("2133334444"), "552133334444");
+  assert.throws(() => s.api.normalizeBrazilianWhatsApp("11999"));
+  assert.throws(() => s.api.normalizeBrazilianWhatsApp("11999999999"));
+  assert.throws(() => s.api.normalizeBrazilianWhatsApp("99999999999"));
+});
+
+test("goToWhatsApp e saveHandoffClientInfo salvam nome/WhatsApp/simulação fora da URL e sem expor dados no Pixel", async () => {
+  const s = browser();
+  const msg = "Nome: Ana Clara\nWhatsApp: +55 (11) 98888-7777\nPerfil: Pessoa Física";
+  await s.api.goToWhatsApp(msg, undefined, undefined, {
+    name: "Ana Clara",
+    phone: "5511988887777",
+    profile: "PF",
+    amount: 10000,
+    term: 36,
+    installment: 351.23,
+  });
+
+  const target = new URL(s.navigations[0], s.context.location.origin);
+  assert.equal(target.searchParams.get("clientName"), null);
+  assert.equal(target.searchParams.get("clientPhone"), null);
+  assert.equal(target.searchParams.get("simAmount"), null);
+  assert.equal(target.searchParams.size, 2);
+
+  s.context.location.href = target.href;
+  assert.deepEqual(
+    { ...s.api.handoffClientInfo() },
+    {
+      name: "Ana Clara",
+      phone: "5511988887777",
+      profile: "PF",
+      amount: 10000,
+      term: 36,
+      installment: 351.23,
+    },
+  );
+
+  const routed = await s.api.assignAttendant();
+  const payload = JSON.parse(s.calls.find((c) => c.url === "/api/route").options.body);
+  assert.equal(payload.clientName, "Ana Clara");
+  assert.equal(payload.clientPhone, "5511988887777");
+  assert.equal(payload.clientProfile, "PF");
+  assert.equal(payload.simAmount, 10000);
+  assert.equal(payload.simTerm, 36);
+  assert.equal(payload.simInstallment, 351.23);
+
+  await s.api.trackAttendantEntry(routed);
+  assert.equal(s.events.length, 1);
+  assert.deepEqual([...Object.keys(s.events[0][1])], ["content_name"]);
+
+  // saveHandoffClientInfo enriquece sessão quando vindo sem dados prévios
+  const s2 = browser();
+  s2.store.set("oncred_handoff", JSON.stringify({ message: "Solicitação direta", at: Date.now() }));
+  assert.equal(s2.api.handoffClientInfo(), null);
+  s2.api.saveHandoffClientInfo({ name: "Carlos Souza", phone: "5531977776666" });
+  assert.deepEqual({ ...s2.api.handoffClientInfo() }, { name: "Carlos Souza", phone: "5531977776666" });
+  assert.ok(s2.api.handoffMessage().includes("Nome: Carlos Souza"));
+  assert.ok(s2.api.handoffMessage().includes("WhatsApp: +55 (31) 97777-6666"));
+});
+

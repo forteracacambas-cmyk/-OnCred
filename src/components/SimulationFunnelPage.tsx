@@ -22,7 +22,13 @@ import {
   formatCurrencyExactBRL,
   INSTITUTIONAL_DATA,
 } from '../config/creditConfig';
-import { goToWhatsApp, initVisitor } from '../utils/atendimento';
+import {
+  goToWhatsApp,
+  initVisitor,
+  normalizeBrazilianWhatsApp,
+  formatBrazilianPhoneDisplay,
+} from '../utils/atendimento';
+import { BrazilPhoneInput } from './BrazilPhoneInput';
 import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 import { TermsOfUseModal } from './TermsOfUseModal';
 import { MeasurementConsent } from './MeasurementConsent';
@@ -52,6 +58,8 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
 
   // Checkbox de aceite da política pré-marcado por padrão conforme solicitado
   const [agreedPrivacy, setAgreedPrivacy] = useState<boolean>(true);
+  const [clientName, setClientName] = useState<string>('');
+  const [clientPhone, setClientPhone] = useState<string>('');
   const [routing, setRouting] = useState(false);
   const routingRef = useRef(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -192,10 +200,28 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
   };
 
   // Envio final para o WhatsApp via Cloudflare D1
-  const handleWhatsAppClick = async (e: React.MouseEvent) => {
+  const handleWhatsAppClick = async (e: React.FormEvent | React.MouseEvent) => {
     e.preventDefault();
     if (routingRef.current) return;
     setValidationError(null);
+
+    const cleanName = clientName.replace(/\s+/g, ' ').trim();
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      setValidationError('Informe seu nome completo para continuar para o WhatsApp.');
+      return;
+    }
+
+    let normalizedClientPhone = '';
+    try {
+      normalizedClientPhone = normalizeBrazilianWhatsApp(clientPhone);
+    } catch (err) {
+      setValidationError(
+        err instanceof Error
+          ? err.message
+          : 'Informe um número de WhatsApp brasileiro válido com DDD.',
+      );
+      return;
+    }
 
     if (!agreedPrivacy) {
       setValidationError('Marque o aceite da Política de Privacidade para prosseguir com o atendimento.');
@@ -209,13 +235,21 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
 
     const formattedAmount = formatCurrencyExactBRL(amount);
     const formattedPayment = formatCurrencyExactBRL(estimatedPayment);
+    const formattedClientPhone = formatBrazilianPhoneDisplay(normalizedClientPhone);
 
-    const message = `Valor desejado: ${formattedAmount}\nParcelas: ${term}x\nValor Parcela: ${formattedPayment}\n\nEstou ciente de que se trata de uma simulação informativa e de que a solicitação está sujeita à análise cadastral e de aprovação de crédito.`;
+    const message = `Nome: ${cleanName}\nWhatsApp: ${formattedClientPhone}\nValor desejado: ${formattedAmount}\nParcelas: ${term}x\nValor Parcela: ${formattedPayment}\n\nEstou ciente de que se trata de uma simulação informativa e de que a solicitação está sujeita à análise cadastral e de aprovação de crédito.`;
 
     routingRef.current = true;
     setRouting(true);
     try {
-      await goToWhatsApp(message, fixedAgent, fixedTeam);
+      await goToWhatsApp(message, fixedAgent, fixedTeam, {
+        name: cleanName,
+        phone: normalizedClientPhone,
+        profile,
+        amount,
+        term: Number(term),
+        installment: Number(estimatedPayment.toFixed(2)),
+      });
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : 'Não foi possível encaminhar. Tente novamente.');
     } finally {
@@ -662,6 +696,52 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
                   <span className="font-black text-emerald-400 text-lg sm:text-xl">
                     {formatCurrencyExactBRL(estimatedPayment)}
                   </span>
+                </div>
+              </div>
+
+              {/* Dados obrigatórios do cliente antes de ir para o WhatsApp */}
+              <div className="p-4 rounded-2xl bg-slate-950/90 border border-emerald-500/30 space-y-3">
+                <div>
+                  <h2 className="text-sm font-bold text-white">
+                    Seus dados para iniciar o atendimento
+                  </h2>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Informe seu nome e WhatsApp com DDD para ser direcionado(a) ao atendente.
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="funnel-client-name" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                    Nome completo
+                  </label>
+                  <input
+                    id="funnel-client-name"
+                    type="text"
+                    autoComplete="name"
+                    maxLength={80}
+                    required
+                    value={clientName}
+                    onChange={(e) => {
+                      setClientName(e.target.value);
+                      if (validationError) setValidationError(null);
+                    }}
+                    placeholder="Ex: Maria Aparecida Silva"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-3 text-sm sm:text-base text-white placeholder:text-slate-500 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 focus:outline-none transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="funnel-client-phone" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                    Seu WhatsApp (Brasil +55)
+                  </label>
+                  <BrazilPhoneInput
+                    id="funnel-client-phone"
+                    value={clientPhone}
+                    onChange={(formatted) => {
+                      setClientPhone(formatted);
+                      if (validationError) setValidationError(null);
+                    }}
+                  />
                 </div>
               </div>
 

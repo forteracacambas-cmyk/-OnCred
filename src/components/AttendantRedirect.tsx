@@ -1,5 +1,16 @@
-import { useEffect, useRef, useState } from "react";
-import { assignAttendant, hasValidRecentHandoff, isValidHandoffId, loadPixel, trackAttendantEntry } from "../utils/atendimento";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  assignAttendant,
+  ClientLeadInfo,
+  handoffClientInfo,
+  hasValidRecentHandoff,
+  isValidHandoffId,
+  loadPixel,
+  normalizeBrazilianWhatsApp,
+  saveHandoffClientInfo,
+  trackAttendantEntry,
+} from "../utils/atendimento";
+import { BrazilPhoneInput } from "./BrazilPhoneInput";
 
 function detectMobileDevice(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -24,6 +35,10 @@ export default function AttendantRedirect() {
   const [isDirect, setIsDirect] = useState(false);
   const [noHandoff, setNoHandoff] = useState(false);
   const [handedOff, setHandedOff] = useState(false);
+  const [clientInfo, setClientInfo] = useState<ClientLeadInfo | null>(() => handoffClientInfo());
+  const [formName, setFormName] = useState("");
+  const [formPhone, setFormPhone] = useState("");
+  const [formError, setFormError] = useState("");
   const [isMobile] = useState(() => detectMobileDevice());
   const [isEmbedded] = useState(() => detectEmbeddedFrame());
   const opening = useRef(false);
@@ -75,13 +90,19 @@ export default function AttendantRedirect() {
       return;
     }
 
+    const activeClient = clientInfo || handoffClientInfo();
+    if (!activeClient) {
+      // Aguarda cliente preencher Nome + WhatsApp (+55) antes de encaminhar ao atendente
+      return;
+    }
+
     loadPixel();
     let alive = true;
     setError("");
     setHandedOff(false);
     (async () => {
       try {
-        const data = await assignAttendant();
+        const data = await assignAttendant(activeClient);
         if (!alive) return;
         setHref(data.href);
         setAppHref(data.appHref);
@@ -140,11 +161,33 @@ export default function AttendantRedirect() {
         fallbackTimerRef.current = null;
       }
     };
-  }, [attempt, isEmbedded, isMobile]);
+  }, [attempt, clientInfo, isEmbedded, isMobile]);
 
   const linkTarget = isEmbedded ? "_top" : undefined;
   const primaryHref = isMobile && appHref ? appHref : href;
   const secondaryHref = isMobile && appHref ? href : "";
+
+  const handleClientFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError("");
+    const cleanName = formName.replace(/\s+/g, " ").trim();
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      setFormError("Informe seu nome completo para continuar.");
+      return;
+    }
+    try {
+      const normalizedPhone = normalizeBrazilianWhatsApp(formPhone);
+      const nextClient = { name: cleanName, phone: normalizedPhone };
+      saveHandoffClientInfo(nextClient);
+      setClientInfo(handoffClientInfo() || nextClient);
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : "Informe um número de WhatsApp brasileiro válido com DDD.",
+      );
+    }
+  };
 
   if (noHandoff) {
     return (
@@ -174,6 +217,75 @@ export default function AttendantRedirect() {
     );
   }
 
+  if (!clientInfo) {
+    return (
+      <main className="min-h-screen bg-slate-900 text-white flex items-center justify-center px-5 py-10">
+        <section className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-800 p-7 shadow-2xl">
+          <p className="text-sm font-semibold tracking-widest text-blue-300 mb-4 text-center">ZM SCD</p>
+          <h1 className="text-xl sm:text-2xl font-bold mb-2 text-center">
+            Informe seus dados para continuar
+          </h1>
+          <p className="text-sm text-slate-300 leading-relaxed mb-5 text-center">
+            Antes de abrir o WhatsApp do atendente, digite seu nome e número de WhatsApp com DDD.
+          </p>
+          <form onSubmit={handleClientFormSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="redirect-client-name" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                Nome completo
+              </label>
+              <input
+                id="redirect-client-name"
+                type="text"
+                autoComplete="name"
+                maxLength={80}
+                required
+                value={formName}
+                onChange={(e) => {
+                  setFormName(e.target.value);
+                  if (formError) setFormError("");
+                }}
+                placeholder="Ex: João da Silva"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-3 text-sm sm:text-base text-white placeholder:text-slate-500 focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="redirect-client-phone" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                Seu WhatsApp (Brasil +55)
+              </label>
+              <BrazilPhoneInput
+                id="redirect-client-phone"
+                value={formPhone}
+                onChange={(formatted) => {
+                  setFormPhone(formatted);
+                  if (formError) setFormError("");
+                }}
+              />
+            </div>
+
+            {formError && (
+              <p role="alert" className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+                {formError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-emerald-500 px-5 py-4 text-slate-950 font-bold hover:bg-emerald-400 transition-colors cursor-pointer"
+            >
+              Continuar para o WhatsApp
+            </button>
+          </form>
+          <p className="mt-5 text-[11px] text-slate-400 leading-relaxed border-t border-white/10 pt-4 text-center">
+            Página sob responsabilidade de ZM SOCIEDADE DE CREDITO DIRETO SA (CNPJ 49.947.715/0001-45). O envio da simulação no WhatsApp ocorre apenas com sua confirmação; crédito sujeito à análise e proposta individual com CET.
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  const firstName = clientInfo.name.split(" ")[0] || "";
+
   return (
     <main className="min-h-screen bg-slate-900 text-white flex items-center justify-center px-5 py-10">
       <section className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-800 p-7 text-center shadow-2xl">
@@ -184,6 +296,8 @@ export default function AttendantRedirect() {
         <h1 className="text-2xl font-bold mb-3">
           {error
             ? "Não conseguimos conectar agora"
+            : firstName
+            ? `Olá, ${firstName}! Para dar continuidade na sua solicitação de crédito`
             : "Olá! Para dar continuidade na sua solicitação de crédito"}
         </h1>
         <p role={error ? "alert" : "status"} aria-live="polite" className="text-slate-300 leading-relaxed mb-6">

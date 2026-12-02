@@ -110,12 +110,80 @@ export function initVisitor() {
   }
   return initialization;
 }
+export interface ClientLeadInfo {
+  name: string;
+  phone: string;
+  profile?: "PF" | "PJ";
+  amount?: number;
+  term?: number;
+  installment?: number;
+}
+
+export function extractBrazilianNationalDigits(raw: string): string {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (digits.startsWith("55") && digits.length >= 12) {
+    digits = digits.slice(2);
+  }
+  digits = digits.replace(/^0+/, "");
+  return digits.slice(0, 11);
+}
+
+export function formatBrazilianNationalPhoneInput(raw: string): string {
+  const d = extractBrazilianNationalDigits(raw);
+  if (!d) return "";
+  if (d.length <= 2) return `(${d}`;
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7, 11)}`;
+}
+
+export function normalizeBrazilianWhatsApp(raw: string): string {
+  const d = extractBrazilianNationalDigits(raw);
+  if (!/^[1-9][0-9]\d{8,9}$/.test(d) || /^(\d)\1+$/.test(d) || /^(\d)\1+$/.test(d.slice(2))) {
+    throw new Error("Informe um número de WhatsApp brasileiro válido com DDD (ex: 11 99999-8888).");
+  }
+  return "55" + d;
+}
+
+export function formatBrazilianPhoneDisplay(phone: string): string {
+  const digits = String(phone || "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("55")) {
+    return `+55 (${digits.slice(2, 4)}) ${digits.slice(4, 8)}-${digits.slice(8)}`;
+  }
+  if (digits.length === 13 && digits.startsWith("55")) {
+    return `+55 (${digits.slice(2, 4)}) ${digits.slice(4, 9)}-${digits.slice(9)}`;
+  }
+  return digits ? `+${digits}` : "";
+}
+
 let routing = false;
-export async function goToWhatsApp(message: string, fixedAgent?: string, fixedTeam?: string) {
+export async function goToWhatsApp(
+  message: string,
+  fixedAgent?: string,
+  fixedTeam?: string,
+  client?: ClientLeadInfo,
+) {
   if (routing) return;
   routing = true;
   try {
-    sessionStorage.setItem("oncred_handoff", JSON.stringify({ message, at: Date.now() }));
+    const payload: Record<string, unknown> = { message, at: Date.now() };
+    if (client && client.name?.trim() && client.phone?.trim()) {
+      payload.clientName = client.name.trim();
+      payload.clientPhone = client.phone.trim();
+    }
+    if (client?.profile === "PF" || client?.profile === "PJ") {
+      payload.clientProfile = client.profile;
+    }
+    if (typeof client?.amount === "number" && Number.isFinite(client.amount) && client.amount > 0) {
+      payload.simAmount = client.amount;
+    }
+    if (typeof client?.term === "number" && Number.isInteger(client.term) && client.term > 0) {
+      payload.simTerm = client.term;
+    }
+    if (typeof client?.installment === "number" && Number.isFinite(client.installment) && client.installment > 0) {
+      payload.simInstallment = Math.round(client.installment * 100) / 100;
+    }
+    sessionStorage.setItem("oncred_handoff", JSON.stringify(payload));
     const cleanAgent = fixedAgent && !/^[0-9a-f-]{36}$/i.test(fixedAgent.trim()) ? fixedAgent.trim() : undefined;
     const cleanTeam = !cleanAgent && fixedTeam && !/^[0-9a-f-]{36}$/i.test(fixedTeam.trim()) ? fixedTeam.trim() : undefined;
 
@@ -185,6 +253,76 @@ export function hasValidRecentHandoff(): boolean {
   } catch {
     return false;
   }
+}
+
+export function handoffClientInfo(): ClientLeadInfo | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("oncred_handoff") || "null");
+    if (
+      !saved ||
+      typeof saved.at !== "number" ||
+      Date.now() - saved.at < 0 ||
+      Date.now() - saved.at >= 30 * 60000
+    ) {
+      return null;
+    }
+    const name = typeof saved.clientName === "string" ? saved.clientName.trim() : "";
+    const phone = typeof saved.clientPhone === "string" ? saved.clientPhone.replace(/\D/g, "") : "";
+    if (name.length >= 2 && /^55[1-9][0-9]\d{8,9}$/.test(phone)) {
+      const info: ClientLeadInfo = { name, phone };
+      if (saved.clientProfile === "PF" || saved.clientProfile === "PJ") {
+        info.profile = saved.clientProfile;
+      }
+      if (typeof saved.simAmount === "number" && Number.isFinite(saved.simAmount) && saved.simAmount > 0) {
+        info.amount = saved.simAmount;
+      }
+      if (typeof saved.simTerm === "number" && Number.isInteger(saved.simTerm) && saved.simTerm > 0) {
+        info.term = saved.simTerm;
+      }
+      if (typeof saved.simInstallment === "number" && Number.isFinite(saved.simInstallment) && saved.simInstallment > 0) {
+        info.installment = saved.simInstallment;
+      }
+      return info;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveHandoffClientInfo(client: ClientLeadInfo) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("oncred_handoff") || "null") || {};
+    const baseMsg =
+      typeof saved.message === "string" && saved.message.trim()
+        ? saved.message
+        : handoffMessage();
+    const formattedPhone = formatBrazilianPhoneDisplay(client.phone);
+    const hasClientHeader = /(?:^|\n)Nome:\s/i.test(baseMsg);
+    const enrichedMsg = hasClientHeader
+      ? baseMsg
+      : `Nome: ${client.name.trim()}\nWhatsApp: ${formattedPhone}\n${baseMsg}`;
+    const nextPayload: Record<string, unknown> = {
+      ...saved,
+      message: enrichedMsg,
+      at: typeof saved.at === "number" ? saved.at : Date.now(),
+      clientName: client.name.trim(),
+      clientPhone: client.phone.replace(/\D/g, ""),
+    };
+    if (client.profile === "PF" || client.profile === "PJ") {
+      nextPayload.clientProfile = client.profile;
+    }
+    if (typeof client.amount === "number" && Number.isFinite(client.amount) && client.amount > 0) {
+      nextPayload.simAmount = client.amount;
+    }
+    if (typeof client.term === "number" && Number.isInteger(client.term) && client.term > 0) {
+      nextPayload.simTerm = client.term;
+    }
+    if (typeof client.installment === "number" && Number.isFinite(client.installment) && client.installment > 0) {
+      nextPayload.simInstallment = Math.round(client.installment * 100) / 100;
+    }
+    sessionStorage.setItem("oncred_handoff", JSON.stringify(nextPayload));
+  } catch {}
 }
 
 export function isValidHandoffId(id: string | null | undefined): boolean {
@@ -259,11 +397,12 @@ export function getFixedTeam(): string | undefined {
   }
 }
 
-export function assignAttendant() {
+export function assignAttendant(clientOverride?: ClientLeadInfo) {
   if (!assignment) assignment = (async (): Promise<AssignmentResult> => {
     const handoff = handoffId();
     const fixedAgent = getFixedAgent();
     const fixedTeam = !fixedAgent ? getFixedTeam() : undefined;
+    const client = clientOverride || handoffClientInfo();
     let data: any;
     try {
       await initVisitor();
@@ -272,6 +411,16 @@ export function assignAttendant() {
         handoffId: handoff,
         agent: fixedAgent,
         team: fixedTeam,
+        ...(client
+          ? {
+              clientName: client.name,
+              clientPhone: client.phone,
+              ...(client.profile ? { clientProfile: client.profile } : {}),
+              ...(typeof client.amount === "number" ? { simAmount: client.amount } : {}),
+              ...(typeof client.term === "number" ? { simTerm: client.term } : {}),
+              ...(typeof client.installment === "number" ? { simInstallment: client.installment } : {}),
+            }
+          : {}),
       });
     } catch (e: any) {
       // 4) Fallback oncred_local_agents somente em import.meta.env.DEV e sem Lead.

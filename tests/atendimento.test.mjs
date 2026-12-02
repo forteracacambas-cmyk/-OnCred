@@ -26,7 +26,11 @@ const schema = (
   "\n" +
   (await readFile("migrations/0006_ordered_round_robin.sql", "utf8")) +
   "\n" +
-  (await readFile("migrations/0007_pure_round_robin.sql", "utf8"))
+  (await readFile("migrations/0007_pure_round_robin.sql", "utf8")) +
+  "\n" +
+  (await readFile("migrations/0008_client_leads.sql", "utf8")) +
+  "\n" +
+  (await readFile("migrations/0009_lead_simulation_copied.sql", "utf8"))
 ).replace(/--[^\n]*/g, "");
 const legacySchema = (
   await readFile("migrations/0001_atendimento.sql", "utf8")
@@ -1195,6 +1199,296 @@ test("/api/admin/stats retorna queues em tempo real sem catchup (chegando agora,
   assert.equal(st.queues.teams[t3.id].receivingNow.missingToEqualize, 0);
   assert.equal(st.queues.teams[t3.id].nextUp.id, a2.id);
 });
+
+test("POST /api/route valida e grava nome e WhatsApp do cliente por atendente, equipe e link direto, e /api/admin/leads filtra separado", async (t) => {
+  const s = await setup(t);
+  await s.admin("config", "PUT", { batchSize: 1 });
+  const a1 = await s.add("Ana", "11999990001");
+  const a2 = await s.add("Bia", "11999990002");
+  const t2 = (await s.admin("teams", "POST", { name: "Equipe VIP", slug: "vip", batchSize: 1 })).data.team;
+  const a3 = (await s.admin("agents", "POST", { name: "Caio VIP", phone: "11999990003", team_id: t2.id })).data;
+  const cfg = (await s.admin("config")).data;
+  const caio = cfg.agents.find((x) => x.name === "Caio VIP");
+
+  const cBad = await s.visitor();
+  assert.equal(
+    (await s.call("route", { method: "POST", cookie: cBad, body: { analytics: true, handoffId: crypto.randomUUID(), clientName: " ", clientPhone: "11988887777" } })).status,
+    400,
+  );
+  assert.equal(
+    (await s.call("route", { method: "POST", cookie: cBad, body: { analytics: true, handoffId: crypto.randomUUID(), clientName: "Joao", clientPhone: "11999999999" } })).status,
+    400,
+  );
+
+  const sendLead = async (extra) => {
+    const cookie = await s.visitor();
+    return s.call("route", {
+      method: "POST",
+      cookie,
+      body: { analytics: true, handoffId: crypto.randomUUID(), ...extra },
+    });
+  };
+
+  // 1 -> Ana (geral), 2 -> Bia (geral), 3 -> Caio (equipe vip), 4 -> Ana (link direto)
+  const r1 = await sendLead({ clientName: "Maria  Silva", clientPhone: "11988881111" });
+  const r2 = await sendLead({ clientName: "Pedro Santos", clientPhone: "5521977772222" });
+  const r3 = await sendLead({ clientName: "Lucas Oliveira", clientPhone: "31966663333", team: "vip" });
+  const r4 = await sendLead({ clientName: "Carla Lima", clientPhone: "41955554444", agent: "atendimento1" });
+
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(r3.status, 200);
+  assert.equal(r4.status, 200);
+
+  // Stats separados por atendente
+  const st = (await s.admin("stats?period=today")).data;
+  assert.equal(st.leadsTotal, 4);
+  const stAna = st.agents.find((x) => x.id === a1.id);
+  const stBia = st.agents.find((x) => x.id === a2.id);
+  const stCaio = st.agents.find((x) => x.id === caio.id);
+  assert.equal(stAna.new_clients, 2);
+  assert.equal(stAna.identified_leads, 2);
+  assert.equal(stBia.new_clients, 1);
+  assert.equal(stCaio.new_clients, 1);
+
+  // Filtro por atendente (só Ana)
+  const anaLeads = (await s.admin(`leads?period=today&agentId=${a1.id}`)).data;
+  assert.equal(anaLeads.total, 2);
+  assert.deepEqual(
+    anaLeads.leads.map((l) => l.client_name).sort(),
+    ["Carla Lima", "Maria Silva"],
+  );
+  assert.deepEqual(
+    anaLeads.leads.map((l) => l.client_phone).sort(),
+    ["5511988881111", "5541955554444"],
+  );
+
+  // Filtro por origem: geral, equipe, link direto
+  assert.equal((await s.admin("leads?period=today&teamId=__general__")).data.total, 2);
+  assert.equal((await s.admin(`leads?period=today&teamId=${t2.id}`)).data.total, 1);
+  assert.equal((await s.admin("leads?period=today&teamId=__direct__")).data.total, 1);
+
+  // Busca textual por nome e telefone
+  const searchRes = (await s.admin("leads?period=today&search=977772222")).data;
+  assert.equal(searchRes.total, 1);
+  assert.equal(searchRes.leads[0].client_name, "Pedro Santos");
+  assert.equal(searchRes.leads[0].agent_id, a2.id);
+
+  // Teste de período personalizado em horário de São Paulo
+  const d1 = new Date("2026-10-10T15:00:00Z").getTime(); // 10/10 12:00 SP
+  const d2 = new Date("2026-10-15T15:00:00Z").getTime(); // 15/10 12:00 SP
+  const vRows = (await s.db.prepare("SELECT id FROM visitors ORDER BY created_at LIMIT 2").all()).results;
+  await s.db.prepare("UPDATE visitors SET created_at=? WHERE id=?").bind(d1, vRows[0].id).run();
+  await s.db.prepare("UPDATE deliveries SET created_at=? WHERE visitor_id=?").bind(d1, vRows[0].id).run();
+  await s.db.prepare("UPDATE visitors SET created_at=? WHERE id=?").bind(d2, vRows[1].id).run();
+  await s.db.prepare("UPDATE deliveries SET created_at=? WHERE visitor_id=?").bind(d2, vRows[1].id).run();
+
+  const customOnlyOct10 = (await s.admin("stats?period=custom&startDate=2026-10-10&endDate=2026-10-10")).data;
+  assert.equal(customOnlyOct10.customTotal, 1);
+  assert.equal(customOnlyOct10.leadsTotal, 1);
+
+  const customBothOct = (await s.admin("leads?period=custom&startDate=2026-10-10&endDate=2026-10-15")).data;
+  assert.equal(customBothOct.total, 2);
+
+  // Rejeita intervalo personalizado inválido (data inicial > data final)
+  assert.equal(
+    (await s.admin("stats?period=custom&startDate=2026-10-20&endDate=2026-10-10")).status,
+    400,
+  );
+  assert.equal(
+    (await s.admin("leads?period=custom&startDate=invalida&endDate=2026-10-10")).status,
+    400,
+  );
+  assert.ok(a3);
+});
+
+test("banco 0001..0007 sem colunas 0008 atualiza automaticamente via ensureSchema ao rotear cliente com nome e WhatsApp", async (t) => {
+  const schema0007 = (
+    (await readFile("migrations/0001_atendimento.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0002_equipes.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0003_multi_equipe_phone.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0004_team_sync_mode.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0005_equalize_distribution.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0006_ordered_round_robin.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0007_pure_round_robin.sql", "utf8"))
+  ).replace(/--[^\n]*/g, "");
+
+  const s = await setup(t, schema0007);
+  await s.add("Ana", "11999990001");
+  const c = await s.visitor();
+  const r = await s.call("route", {
+    method: "POST",
+    cookie: c,
+    body: {
+      analytics: true,
+      handoffId: crypto.randomUUID(),
+      clientName: "Cliente Migrado",
+      clientPhone: "11977778888",
+    },
+  });
+  assert.equal(r.status, 200);
+  const leads = (await s.admin("leads?period=today")).data;
+  assert.equal(leads.total, 1);
+  assert.equal(leads.leads[0].client_name, "Cliente Migrado");
+  assert.equal(leads.leads[0].client_phone, "5511977778888");
+});
+
+test("grava valor/parcela/perfil da simulação, marca como já copiado, filtra pendentes e migra banco 0008->0009", async (t) => {
+  const schema0008 = (
+    (await readFile("migrations/0001_atendimento.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0002_equipes.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0003_multi_equipe_phone.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0004_team_sync_mode.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0005_equalize_distribution.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0006_ordered_round_robin.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0007_pure_round_robin.sql", "utf8")) +
+    "\n" +
+    (await readFile("migrations/0008_client_leads.sql", "utf8"))
+  ).replace(/--[^\n]*/g, "");
+
+  const s = await setup(t, schema0008);
+  const a1 = await s.add("Ana", "11999990001");
+
+  // Rejeita valores inválidos de simulação
+  const cBad = await s.visitor();
+  assert.equal(
+    (
+      await s.call("route", {
+        method: "POST",
+        cookie: cBad,
+        body: {
+          analytics: true,
+          handoffId: crypto.randomUUID(),
+          clientName: "Teste Invalido",
+          clientPhone: "11988887777",
+          clientProfile: "INVALIDO",
+        },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await s.call("route", {
+        method: "POST",
+        cookie: cBad,
+        body: {
+          analytics: true,
+          handoffId: crypto.randomUUID(),
+          clientName: "Teste Invalido",
+          clientPhone: "11988887777",
+          simAmount: -50,
+        },
+      })
+    ).status,
+    400,
+  );
+
+  const sendSimLead = async (payload) => {
+    const c = await s.visitor();
+    const res = await s.call("route", {
+      method: "POST",
+      cookie: c,
+      body: { analytics: true, handoffId: crypto.randomUUID(), ...payload },
+    });
+    assert.equal(res.status, 200);
+    return res;
+  };
+
+  await sendSimLead({
+    clientName: "Mariana Costa",
+    clientPhone: "11988881111",
+    clientProfile: "PF",
+    simAmount: 10000,
+    simTerm: 36,
+    simInstallment: 351.23,
+  });
+  await sendSimLead({
+    clientName: "Empresa Alfa",
+    clientPhone: "21977772222",
+    clientProfile: "PJ",
+    simAmount: 25000,
+    simTerm: 48,
+    simInstallment: 740.5,
+  });
+
+  // Stats inclui uncopied_leads antes de copiar
+  let stats = (await s.admin("stats?period=today")).data;
+  let anaStats = stats.agents.find((x) => x.id === a1.id);
+  assert.equal(anaStats.new_clients, 2);
+  assert.equal(anaStats.uncopied_leads, 2);
+
+  const allLeads = (await s.admin("leads?period=today")).data.leads;
+  assert.equal(allLeads.length, 2);
+  const mariana = allLeads.find((l) => l.client_name === "Mariana Costa");
+  const alfa = allLeads.find((l) => l.client_name === "Empresa Alfa");
+  assert.equal(mariana.client_profile, "PF");
+  assert.equal(mariana.sim_amount, 10000);
+  assert.equal(mariana.sim_term, 36);
+  assert.equal(mariana.sim_installment, 351.23);
+  assert.equal(mariana.copied_at, null);
+  assert.equal(alfa.client_profile, "PJ");
+  assert.equal(alfa.sim_amount, 25000);
+
+  // Endpoint exige autenticação e valida IDs
+  assert.equal(
+    (
+      await s.call("admin/leads/mark-copied", {
+        method: "POST",
+        body: { leadIds: [mariana.id] },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await s.admin("leads/mark-copied", "POST", { leadIds: ["nao-uuid"] })).status,
+    400,
+  );
+
+  // Marca apenas Mariana como copiada
+  const markRes = await s.admin("leads/mark-copied", "POST", {
+    leadIds: [mariana.id],
+    copied: true,
+  });
+  assert.equal(markRes.status, 200);
+  assert.ok(markRes.data.copiedAt > 0);
+
+  // Filtros status=uncopied e status=copied + stats.uncopied_leads
+  const pendingRes = (await s.admin("leads?period=today&status=uncopied")).data;
+  assert.equal(pendingRes.total, 1);
+  assert.equal(pendingRes.leads[0].id, alfa.id);
+
+  const copiedRes = (await s.admin("leads?period=today&status=copied")).data;
+  assert.equal(copiedRes.total, 1);
+  assert.equal(copiedRes.leads[0].id, mariana.id);
+  assert.ok(copiedRes.leads[0].copied_at > 0);
+
+  stats = (await s.admin("stats?period=today")).data;
+  anaStats = stats.agents.find((x) => x.id === a1.id);
+  assert.equal(anaStats.uncopied_leads, 1);
+
+  // Pode restaurar cliente desmarcando como copiado (copied: false)
+  const unmarkRes = await s.admin("leads/mark-copied", "POST", {
+    leadIds: [mariana.id],
+    copied: false,
+  });
+  assert.equal(unmarkRes.status, 200);
+  assert.equal((await s.admin("leads?period=today&status=uncopied")).data.total, 2);
+});
+
+
 
 
 

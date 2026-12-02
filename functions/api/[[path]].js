@@ -213,6 +213,10 @@ async function ensureSchema(db) {
   let triggersReady = false;
   let phoneIdxReady = false;
   let deliveriesIdxReady = false;
+  let deliveriesCreatedAgentIdxReady = false;
+  let deliveriesCopiedIdxReady = false;
+  let hasVisitorLeadCols = false;
+  let hasDeliveryLeadCols = false;
 
   try {
     hasTeams = !!(await db
@@ -232,6 +236,43 @@ async function ensureSchema(db) {
         "SELECT 1 FROM sqlite_master WHERE type='index' AND name='deliveries_agent_date'",
       )
       .first());
+
+    deliveriesCreatedAgentIdxReady = !!(await db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='deliveries_created_agent'",
+      )
+      .first());
+
+    deliveriesCopiedIdxReady = !!(await db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='deliveries_copied_at'",
+      )
+      .first());
+
+    const visitorCols = await db.prepare("PRAGMA table_info(visitors)").all();
+    const visitorColNames = new Set((visitorCols.results || []).map((c) => c.name));
+    hasVisitorLeadCols =
+      visitorColNames.has("client_name") &&
+      visitorColNames.has("client_phone") &&
+      visitorColNames.has("team_id") &&
+      visitorColNames.has("route_source") &&
+      visitorColNames.has("client_profile") &&
+      visitorColNames.has("sim_amount") &&
+      visitorColNames.has("sim_term") &&
+      visitorColNames.has("sim_installment");
+
+    const deliveryCols = await db.prepare("PRAGMA table_info(deliveries)").all();
+    const deliveryColNames = new Set((deliveryCols.results || []).map((c) => c.name));
+    hasDeliveryLeadCols =
+      deliveryColNames.has("client_name") &&
+      deliveryColNames.has("client_phone") &&
+      deliveryColNames.has("team_id") &&
+      deliveryColNames.has("route_source") &&
+      deliveryColNames.has("client_profile") &&
+      deliveryColNames.has("sim_amount") &&
+      deliveryColNames.has("sim_term") &&
+      deliveryColNames.has("sim_installment") &&
+      deliveryColNames.has("copied_at");
 
     if (hasTeams) {
       const teamCols = await db.prepare("PRAGMA table_info(teams)").all();
@@ -286,7 +327,11 @@ async function ensureSchema(db) {
     hasReqTeamCol &&
     triggersReady &&
     phoneIdxReady &&
-    deliveriesIdxReady
+    deliveriesIdxReady &&
+    deliveriesCreatedAgentIdxReady &&
+    deliveriesCopiedIdxReady &&
+    hasVisitorLeadCols &&
+    hasDeliveryLeadCols
   )
     return;
 
@@ -357,6 +402,57 @@ async function ensureSchema(db) {
     await db
       .prepare(
         "CREATE INDEX IF NOT EXISTS deliveries_agent_date ON deliveries(agent_id, created_at)",
+      )
+      .run();
+  }
+
+  if (!deliveriesCreatedAgentIdxReady) {
+    await db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS deliveries_created_agent ON deliveries(created_at DESC, agent_id)",
+      )
+      .run();
+  }
+
+  if (!hasVisitorLeadCols) {
+    for (const stmt of [
+      "ALTER TABLE visitors ADD COLUMN client_name TEXT",
+      "ALTER TABLE visitors ADD COLUMN client_phone TEXT",
+      "ALTER TABLE visitors ADD COLUMN team_id TEXT",
+      "ALTER TABLE visitors ADD COLUMN route_source TEXT",
+      "ALTER TABLE visitors ADD COLUMN client_profile TEXT",
+      "ALTER TABLE visitors ADD COLUMN sim_amount REAL",
+      "ALTER TABLE visitors ADD COLUMN sim_term INTEGER",
+      "ALTER TABLE visitors ADD COLUMN sim_installment REAL",
+    ]) {
+      try {
+        await db.prepare(stmt).run();
+      } catch {}
+    }
+  }
+
+  if (!hasDeliveryLeadCols) {
+    for (const stmt of [
+      "ALTER TABLE deliveries ADD COLUMN client_name TEXT",
+      "ALTER TABLE deliveries ADD COLUMN client_phone TEXT",
+      "ALTER TABLE deliveries ADD COLUMN team_id TEXT",
+      "ALTER TABLE deliveries ADD COLUMN route_source TEXT",
+      "ALTER TABLE deliveries ADD COLUMN client_profile TEXT",
+      "ALTER TABLE deliveries ADD COLUMN sim_amount REAL",
+      "ALTER TABLE deliveries ADD COLUMN sim_term INTEGER",
+      "ALTER TABLE deliveries ADD COLUMN sim_installment REAL",
+      "ALTER TABLE deliveries ADD COLUMN copied_at INTEGER",
+    ]) {
+      try {
+        await db.prepare(stmt).run();
+      } catch {}
+    }
+  }
+
+  if (!deliveriesCopiedIdxReady) {
+    await db
+      .prepare(
+        "CREATE INDEX IF NOT EXISTS deliveries_copied_at ON deliveries(copied_at, created_at DESC)",
       )
       .run();
   }
@@ -545,16 +641,114 @@ export function normalizePhone(input) {
     fail("Informe um telefone brasileiro válido com DDD.");
   return n;
 }
-export function rangeStart(days, now = Date.now()) {
-  // Local calendar days in São Paulo; the IANA zone handles offset changes.
-  const day = new Intl.DateTimeFormat("en-CA", {
+export function normalizeClientName(input) {
+  const cleaned = String(input || "")
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length < 2 || cleaned.length > 80) {
+    fail("Informe seu nome completo (mínimo 2 caracteres).");
+  }
+  return cleaned;
+}
+export function normalizeClientPhone(input) {
+  const n = normalizePhone(input);
+  if (/^(\d)\1+$/.test(n.slice(2)) || /^(\d)\1+$/.test(n.slice(4))) {
+    fail("Informe um número de WhatsApp brasileiro válido com DDD.");
+  }
+  return n;
+}
+export function normalizeClientProfile(input) {
+  if (input === undefined || input === null || String(input).trim() === "") {
+    return null;
+  }
+  const p = String(input).trim().toUpperCase();
+  if (p !== "PF" && p !== "PJ") {
+    fail("Perfil da simulação inválido.");
+  }
+  return p;
+}
+export function normalizeSimAmount(input) {
+  if (input === undefined || input === null || input === "") return null;
+  const n = Number(input);
+  if (!Number.isFinite(n) || n < 100 || n > 10000000) {
+    fail("Valor da simulação inválido.");
+  }
+  return Math.round(n * 100) / 100;
+}
+export function normalizeSimTerm(input) {
+  if (input === undefined || input === null || input === "") return null;
+  const n = Number(input);
+  if (!Number.isInteger(n) || n < 1 || n > 480) {
+    fail("Prazo da simulação inválido.");
+  }
+  return n;
+}
+export function normalizeSimInstallment(input) {
+  if (input === undefined || input === null || input === "") return null;
+  const n = Number(input);
+  if (!Number.isFinite(n) || n <= 0 || n > 10000000) {
+    fail("Valor da parcela inválido.");
+  }
+  return Math.round(n * 100) / 100;
+}
+function spDayKey(ts = Date.now()) {
+  return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(now);
+  }).format(ts);
+}
+export function rangeStart(days, now = Date.now()) {
+  // Local calendar days in São Paulo; the IANA zone handles offset changes.
+  const day = spDayKey(now);
   const midnight = new Date(`${day}T00:00:00-03:00`).getTime();
   return midnight - (days - 1) * 86400000;
+}
+function isValidIsoDate(s) {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() + 1 === m &&
+    dt.getUTCDate() === d
+  );
+}
+function resolvePeriodWindow(period, startDateStr, endDateStr, now = Date.now()) {
+  const todayStart = rangeStart(1, now);
+  const yesterdayStart = todayStart - 86400000;
+  const todayKey = spDayKey(now);
+  if (period === "today") {
+    return { key: "today", start: todayStart, end: now + 1, startDate: todayKey, endDate: todayKey };
+  }
+  if (period === "yesterday") {
+    const yKey = spDayKey(yesterdayStart + 43200000);
+    return { key: "yesterday", start: yesterdayStart, end: todayStart, startDate: yKey, endDate: yKey };
+  }
+  if (period === "7" || period === "15" || period === "30") {
+    const days = Number(period);
+    const s = rangeStart(days, now);
+    return { key: period, start: s, end: now + 1, startDate: spDayKey(s + 43200000), endDate: todayKey };
+  }
+  if (period === "total") {
+    return { key: "total", start: 0, end: now + 1, startDate: null, endDate: todayKey };
+  }
+  if (period === "custom") {
+    const sStr = String(startDateStr || "").trim();
+    const eStr = String(endDateStr || "").trim();
+    if (!isValidIsoDate(sStr) || !isValidIsoDate(eStr)) {
+      fail("Informe datas inicial e final válidas para o período personalizado.");
+    }
+    if (sStr > eStr) {
+      fail("A data inicial não pode ser maior que a data final.");
+    }
+    const startMs = new Date(`${sStr}T00:00:00-03:00`).getTime();
+    const endMs = new Date(`${eStr}T00:00:00-03:00`).getTime() + 86400000;
+    return { key: "custom", start: startMs, end: endMs, startDate: sStr, endDate: eStr };
+  }
+  fail("Período inválido.");
 }
 async function handle({ request, env, params }) {
   const url = new URL(request.url),
@@ -626,6 +820,28 @@ async function handle({ request, env, params }) {
       fail("Recarregue a página para iniciar o atendimento.", 409);
     if (data.handoffId !== undefined && !validID(data.handoffId))
       fail("Identificação do atendimento inválida.");
+
+    const hasClientName =
+      data.clientName !== undefined &&
+      data.clientName !== null &&
+      String(data.clientName).trim() !== "";
+    const hasClientPhone =
+      data.clientPhone !== undefined &&
+      data.clientPhone !== null &&
+      String(data.clientPhone).trim() !== "";
+    if (data.clientName !== undefined && data.clientName !== null && !hasClientName) {
+      fail("Informe seu nome completo (mínimo 2 caracteres).");
+    }
+    if (data.clientPhone !== undefined && data.clientPhone !== null && !hasClientPhone) {
+      fail("Informe um número de WhatsApp brasileiro válido com DDD.");
+    }
+    const clientName = hasClientName ? normalizeClientName(data.clientName) : null;
+    const clientPhone = hasClientPhone ? normalizeClientPhone(data.clientPhone) : null;
+    const clientProfile = normalizeClientProfile(data.clientProfile);
+    const simAmount = normalizeSimAmount(data.simAmount);
+    const simTerm = normalizeSimTerm(data.simTerm);
+    const simInstallment = normalizeSimInstallment(data.simInstallment);
+
     // Each simulation click gets a new key; retries/reloads keep that key.
     // Legacy clients keep cookie affinity until they load the current frontend.
     const id = data.handoffId || cookie(request);
@@ -666,23 +882,53 @@ async function handle({ request, env, params }) {
 
       const batchResults = await db.batch([
         sql(
-          "INSERT INTO visitors(id,event_id,agent_id,created_at,route_token) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET agent_id=?, route_token=?",
+          `INSERT INTO visitors(id,event_id,agent_id,created_at,route_token,client_name,client_phone,team_id,route_source,client_profile,sim_amount,sim_term,sim_installment)
+           VALUES(?,?,?,?,?,?,?,NULL,'direct',?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET
+             agent_id=?,
+             route_token=?,
+             client_name=COALESCE(?,visitors.client_name),
+             client_phone=COALESCE(?,visitors.client_phone),
+             route_source=COALESCE(visitors.route_source,'direct'),
+             client_profile=COALESCE(?,visitors.client_profile),
+             sim_amount=COALESCE(?,visitors.sim_amount),
+             sim_term=COALESCE(?,visitors.sim_term),
+             sim_installment=COALESCE(?,visitors.sim_installment)`,
           id,
           event,
           found.id,
           now,
           req,
+          clientName,
+          clientPhone,
+          clientProfile,
+          simAmount,
+          simTerm,
+          simInstallment,
           found.id,
           req,
+          clientName,
+          clientPhone,
+          clientProfile,
+          simAmount,
+          simTerm,
+          simInstallment,
         ),
         sql("SELECT event_id FROM visitors WHERE id=?", id),
         sql(
-          "INSERT INTO deliveries(id,visitor_id,agent_id,created_at,first_delivery) VALUES(?,?,?,?, NOT EXISTS(SELECT 1 FROM deliveries WHERE visitor_id=?))",
+          `INSERT INTO deliveries(id,visitor_id,agent_id,created_at,first_delivery,client_name,client_phone,team_id,route_source,client_profile,sim_amount,sim_term,sim_installment)
+           VALUES(?,?,?,?, NOT EXISTS(SELECT 1 FROM deliveries WHERE visitor_id=?),?,?,NULL,'direct',?,?,?,?)`,
           req,
           id,
           found.id,
           now,
           id,
+          clientName,
+          clientPhone,
+          clientProfile,
+          simAmount,
+          simTerm,
+          simInstallment,
         ),
         sql(
           "UPDATE visitors SET pixel_claimed=1 WHERE id=? AND pixel_claimed=0 AND ?=1 RETURNING event_id",
@@ -723,6 +969,9 @@ async function handle({ request, env, params }) {
       }
     }
 
+    const resolvedTeamId = targetTeam ? targetTeam.id : null;
+    const routeSource = targetTeam ? "team" : "general";
+
     let results;
     try {
       results = await db.batch([
@@ -732,7 +981,7 @@ async function handle({ request, env, params }) {
           id,
           event,
           now,
-          targetTeam ? targetTeam.id : null,
+          resolvedTeamId,
         ),
         sql(
           "SELECT v.event_id,a.phone,a.name FROM visitors v JOIN agents a ON a.id=v.agent_id WHERE v.id=?",
@@ -743,6 +992,49 @@ async function handle({ request, env, params }) {
           "UPDATE visitors SET pixel_claimed=1 WHERE id=? AND pixel_claimed=0 AND ?=1 RETURNING event_id",
           id,
           data.analytics === true ? 1 : 0,
+        ),
+        sql(
+          `UPDATE visitors SET
+             client_name=COALESCE(?,client_name),
+             client_phone=COALESCE(?,client_phone),
+             team_id=COALESCE(team_id,?),
+             route_source=COALESCE(route_source,?),
+             client_profile=COALESCE(?,client_profile),
+             sim_amount=COALESCE(?,sim_amount),
+             sim_term=COALESCE(?,sim_term),
+             sim_installment=COALESCE(?,sim_installment)
+           WHERE id=?`,
+          clientName,
+          clientPhone,
+          resolvedTeamId,
+          routeSource,
+          clientProfile,
+          simAmount,
+          simTerm,
+          simInstallment,
+          id,
+        ),
+        sql(
+          `UPDATE deliveries SET
+             client_name=COALESCE(?,client_name),
+             client_phone=COALESCE(?,client_phone),
+             team_id=COALESCE(team_id,?),
+             route_source=COALESCE(route_source,?),
+             client_profile=COALESCE(?,client_profile),
+             sim_amount=COALESCE(?,sim_amount),
+             sim_term=COALESCE(?,sim_term),
+             sim_installment=COALESCE(?,sim_installment)
+           WHERE visitor_id=? AND (id=? OR client_phone IS NULL OR sim_amount IS NULL)`,
+          clientName,
+          clientPhone,
+          resolvedTeamId,
+          routeSource,
+          clientProfile,
+          simAmount,
+          simTerm,
+          simInstallment,
+          id,
+          req,
         ),
       ]);
     } catch (e) {
@@ -1382,6 +1674,165 @@ async function handle({ request, env, params }) {
       await db.batch(putStmts);
       return json({ ok: true });
     }
+    if (path === "/api/admin/leads/mark-copied" && request.method === "POST") {
+      const data = await body(request, 32768);
+      if (!Array.isArray(data.leadIds) || data.leadIds.length === 0 || data.leadIds.length > 500) {
+        fail("Selecione de 1 a 500 clientes.");
+      }
+      const copied = data.copied === undefined ? true : data.copied;
+      if (typeof copied !== "boolean") {
+        fail("Parâmetro de cópia inválido.");
+      }
+      const uniqueIds = [];
+      const seen = new Set();
+      for (const rawId of data.leadIds) {
+        if (!validID(rawId)) fail("Identificador de cliente inválido.");
+        if (!seen.has(rawId)) {
+          seen.add(rawId);
+          uniqueIds.push(rawId);
+        }
+      }
+      const ts = Date.now();
+      const stmts = [];
+      for (let i = 0; i < uniqueIds.length; i += 80) {
+        const chunk = uniqueIds.slice(i, i + 80);
+        const placeholders = chunk.map(() => "?").join(",");
+        if (copied) {
+          stmts.push(
+            sql(
+              `UPDATE deliveries SET copied_at=COALESCE(copied_at,?) WHERE id IN (${placeholders})`,
+              ts,
+              ...chunk,
+            ),
+          );
+        } else {
+          stmts.push(
+            sql(
+              `UPDATE deliveries SET copied_at=NULL WHERE id IN (${placeholders})`,
+              ...chunk,
+            ),
+          );
+        }
+      }
+      await db.batch(stmts);
+      return json(
+        {
+          ok: true,
+          updatedIds: uniqueIds,
+          copiedAt: copied ? ts : null,
+        },
+        200,
+        slideCookieHeaders,
+      );
+    }
+    if (path === "/api/admin/leads" && request.method === "GET") {
+      const statsNow = Date.now();
+      const selected = url.searchParams.get("period") || "today";
+      const startDateParam = url.searchParams.get("startDate");
+      const endDateParam = url.searchParams.get("endDate");
+      const win = resolvePeriodWindow(selected, startDateParam, endDateParam, statsNow);
+
+      const agentIdParam = String(url.searchParams.get("agentId") || "").trim();
+      if (agentIdParam && !validID(agentIdParam)) fail("Atendente inválido.");
+
+      const teamFilterParam = String(url.searchParams.get("teamId") || "").trim();
+      if (
+        teamFilterParam &&
+        teamFilterParam !== "__general__" &&
+        teamFilterParam !== "__direct__" &&
+        !validID(teamFilterParam)
+      ) {
+        fail("Equipe inválida.");
+      }
+
+      const statusParam = String(url.searchParams.get("status") || "all").trim();
+      if (!["all", "uncopied", "copied"].includes(statusParam)) {
+        fail("Filtro de status inválido.");
+      }
+
+      const rawSearch = String(url.searchParams.get("search") || "").trim().slice(0, 80);
+      const reqLimit = Number(url.searchParams.get("limit") || 1000);
+      const limit = Number.isFinite(reqLimit)
+        ? Math.max(1, Math.min(5000, Math.round(reqLimit)))
+        : 1000;
+
+      const conditions = ["d.created_at>=?", "d.created_at<?", "d.first_delivery=1"];
+      const binds = [win.start, win.end];
+
+      if (agentIdParam) {
+        conditions.push("d.agent_id=?");
+        binds.push(agentIdParam);
+      }
+      if (teamFilterParam === "__general__") {
+        conditions.push("COALESCE(d.team_id, v.team_id) IS NULL AND COALESCE(d.route_source, v.route_source, 'general') != 'direct'");
+      } else if (teamFilterParam === "__direct__") {
+        conditions.push("COALESCE(d.route_source, v.route_source) = 'direct'");
+      } else if (teamFilterParam) {
+        conditions.push("COALESCE(d.team_id, v.team_id)=?");
+        binds.push(teamFilterParam);
+      }
+      if (statusParam === "uncopied") {
+        conditions.push("d.copied_at IS NULL");
+      } else if (statusParam === "copied") {
+        conditions.push("d.copied_at IS NOT NULL");
+      }
+      if (rawSearch) {
+        const escaped = rawSearch.replace(/[\\%_]/g, "\\$&");
+        const likePattern = `%${escaped}%`;
+        conditions.push(
+          "(lower(COALESCE(NULLIF(d.client_name,''), v.client_name, '')) LIKE lower(?) ESCAPE '\\' OR COALESCE(NULLIF(d.client_phone,''), v.client_phone, '') LIKE ? ESCAPE '\\' OR lower(a.name) LIKE lower(?) ESCAPE '\\')",
+        );
+        binds.push(likePattern, likePattern, likePattern);
+      }
+
+      const whereSql = conditions.join(" AND ");
+      const [listRes, countRes] = await db.batch([
+        sql(
+          `SELECT d.id, d.visitor_id, d.agent_id, d.created_at, d.first_delivery, d.copied_at,
+                  COALESCE(NULLIF(d.client_name,''), v.client_name) AS client_name,
+                  COALESCE(NULLIF(d.client_phone,''), v.client_phone) AS client_phone,
+                  COALESCE(NULLIF(d.client_profile,''), v.client_profile) AS client_profile,
+                  COALESCE(d.sim_amount, v.sim_amount) AS sim_amount,
+                  COALESCE(d.sim_term, v.sim_term) AS sim_term,
+                  COALESCE(d.sim_installment, v.sim_installment) AS sim_installment,
+                  COALESCE(d.team_id, v.team_id) AS team_id,
+                  COALESCE(d.route_source, v.route_source) AS route_source,
+                  a.name AS agent_name, a.phone AS agent_phone, a.deleted AS agent_deleted,
+                  t.name AS team_name, t.slug AS team_slug
+           FROM deliveries d
+           JOIN agents a ON a.id=d.agent_id
+           LEFT JOIN visitors v ON v.id=d.visitor_id
+           LEFT JOIN teams t ON t.id=COALESCE(d.team_id, v.team_id)
+           WHERE ${whereSql}
+           ORDER BY d.created_at DESC
+           LIMIT ?`,
+          ...binds,
+          limit,
+        ),
+        sql(
+          `SELECT COUNT(*) AS total
+           FROM deliveries d
+           JOIN agents a ON a.id=d.agent_id
+           LEFT JOIN visitors v ON v.id=d.visitor_id
+           WHERE ${whereSql}`,
+          ...binds,
+        ),
+      ]);
+
+      return json(
+        {
+          leads: listRes.results || [],
+          total: Number(countRes.results?.[0]?.total || 0),
+          period: win.key,
+          startDate: win.startDate,
+          endDate: win.endDate,
+          timeZone: "America/Sao_Paulo",
+          generatedAt: statsNow,
+        },
+        200,
+        slideCookieHeaders,
+      );
+    }
     if (path === "/api/admin/stats" && request.method === "GET") {
       const statsNow = Date.now(),
         today = rangeStart(1, statsNow),
@@ -1395,8 +1846,12 @@ async function handle({ request, env, params }) {
         ["total", 0, statsNow + 1],
       ];
       const selected = url.searchParams.get("period") || "today";
-      const p = periods.find((x) => x[0] === selected);
-      if (!p) fail("Período inválido.");
+      const activeWin = resolvePeriodWindow(
+        selected,
+        url.searchParams.get("startDate"),
+        url.searchParams.get("endDate"),
+        statsNow,
+      );
       const statements = periods.map(([, start, end]) =>
         sql(
           "SELECT COUNT(*) AS unique_clients FROM visitors WHERE created_at>=? AND created_at<?",
@@ -1406,9 +1861,18 @@ async function handle({ request, env, params }) {
       );
       statements.push(
         sql(
-          `SELECT a.id,a.name,a.phone,a.active,a.deleted,a.team_id,COUNT(d.id) AS deliveries,COALESCE(SUM(d.first_delivery),0) AS new_clients FROM agents a LEFT JOIN deliveries d ON d.agent_id=a.id AND d.created_at>=? AND d.created_at<? GROUP BY a.id ORDER BY a.position,a.id`,
-          p[1],
-          p[2],
+          `SELECT a.id,a.name,a.phone,a.active,a.deleted,a.team_id,
+                  COUNT(d.id) AS deliveries,
+                  COALESCE(SUM(d.first_delivery),0) AS new_clients,
+                  COALESCE(SUM(CASE WHEN d.first_delivery=1 AND COALESCE(NULLIF(d.client_phone,''), v.client_phone) IS NOT NULL THEN 1 ELSE 0 END),0) AS identified_leads,
+                  COALESCE(SUM(CASE WHEN d.first_delivery=1 AND d.copied_at IS NULL THEN 1 ELSE 0 END),0) AS uncopied_leads
+           FROM agents a
+           LEFT JOIN deliveries d ON d.agent_id=a.id AND d.created_at>=? AND d.created_at<?
+           LEFT JOIN visitors v ON v.id=d.visitor_id
+           GROUP BY a.id
+           ORDER BY a.position,a.id`,
+          activeWin.start,
+          activeWin.end,
         ),
       );
       statements.push(
@@ -1425,10 +1889,51 @@ async function handle({ request, env, params }) {
           today,
         ),
       );
+      statements.push(
+        sql(
+          "SELECT COUNT(*) AS custom_total FROM visitors WHERE created_at>=? AND created_at<?",
+          activeWin.start,
+          activeWin.end,
+        ),
+      );
+      statements.push(
+        sql(
+          `SELECT d.id, d.visitor_id, d.agent_id, d.created_at, d.first_delivery, d.copied_at,
+                  COALESCE(NULLIF(d.client_name,''), v.client_name) AS client_name,
+                  COALESCE(NULLIF(d.client_phone,''), v.client_phone) AS client_phone,
+                  COALESCE(NULLIF(d.client_profile,''), v.client_profile) AS client_profile,
+                  COALESCE(d.sim_amount, v.sim_amount) AS sim_amount,
+                  COALESCE(d.sim_term, v.sim_term) AS sim_term,
+                  COALESCE(d.sim_installment, v.sim_installment) AS sim_installment,
+                  COALESCE(d.team_id, v.team_id) AS team_id,
+                  COALESCE(d.route_source, v.route_source) AS route_source,
+                  a.name AS agent_name, a.phone AS agent_phone, a.deleted AS agent_deleted,
+                  t.name AS team_name, t.slug AS team_slug
+           FROM deliveries d
+           JOIN agents a ON a.id=d.agent_id
+           LEFT JOIN visitors v ON v.id=d.visitor_id
+           LEFT JOIN teams t ON t.id=COALESCE(d.team_id, v.team_id)
+           WHERE d.created_at>=? AND d.created_at<? AND d.first_delivery=1
+           ORDER BY d.created_at DESC
+           LIMIT 500`,
+          activeWin.start,
+          activeWin.end,
+        ),
+      );
+      statements.push(
+        sql(
+          "SELECT COUNT(*) AS leads_total FROM deliveries WHERE created_at>=? AND created_at<? AND first_delivery=1",
+          activeWin.start,
+          activeWin.end,
+        ),
+      );
       const res = await db.batch(statements);
       const settingsRow = res[7].results[0] || { batch_size: 1, cursor_agent: null, used: 0 };
       const teamRows = res[8].results || [];
       const liveAgents = res[9].results || [];
+      const customTotal = Number(res[10].results?.[0]?.custom_total ?? 0);
+      const recentLeads = res[11].results || [];
+      const leadsTotal = Number(res[12].results?.[0]?.leads_total ?? 0);
 
       const todayMap = new Map();
       for (const a of liveAgents) {
@@ -1476,12 +1981,17 @@ async function handle({ request, env, params }) {
           totals: Object.fromEntries(
             periods.map((item, i) => [item[0], res[i].results[0]?.unique_clients ?? 0]),
           ),
+          customTotal,
           agents: agentsWithToday,
+          leads: recentLeads,
+          leadsTotal,
           queues: {
             general: generalQueue,
             teams: teamQueues,
           },
-          period: selected,
+          period: activeWin.key,
+          startDate: activeWin.startDate,
+          endDate: activeWin.endDate,
           timeZone: "America/Sao_Paulo",
           generatedAt: statsNow,
         },

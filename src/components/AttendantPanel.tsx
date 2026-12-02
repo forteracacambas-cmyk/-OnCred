@@ -54,6 +54,28 @@ type QueuePreview = {
   } | null;
 };
 
+type LeadRecord = {
+  id: string;
+  visitor_id: string;
+  agent_id: string;
+  created_at: number;
+  first_delivery: number;
+  copied_at: number | null;
+  client_name: string | null;
+  client_phone: string | null;
+  client_profile: string | null;
+  sim_amount: number | null;
+  sim_term: number | null;
+  sim_installment: number | null;
+  team_id: string | null;
+  route_source: string | null;
+  agent_name: string;
+  agent_phone: string;
+  agent_deleted?: number;
+  team_name?: string | null;
+  team_slug?: string | null;
+};
+
 const periods = [
   ["today", "Hoje"],
   ["yesterday", "Ontem"],
@@ -61,7 +83,149 @@ const periods = [
   ["15", "15 dias"],
   ["30", "30 dias"],
   ["total", "Total"],
-];
+  ["custom", "Personalizado"],
+] as const;
+
+function spTodayIso(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(Date.now());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function formatBrDate(iso: string | null | undefined): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return "";
+  const [y, m, d] = iso.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+function formatLeadDateTime(ts: number): string {
+  if (!ts) return "—";
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).format(ts);
+  } catch {
+    return new Date(ts).toLocaleString("pt-BR");
+  }
+}
+
+function escapeCsvCell(val: unknown): string {
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+function formatCurrencyBrl(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "";
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value);
+}
+
+function formatLeadShortTime(ts: number | null | undefined): string {
+  if (!ts) return "";
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      timeZone: "America/Sao_Paulo",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(ts);
+  } catch {
+    return new Date(ts).toLocaleString("pt-BR");
+  }
+}
+
+async function copyTextReliable(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    if (typeof document !== "undefined") {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function formatLeadsListForWhatsApp(
+  rows: LeadRecord[],
+  opts?: { agentName?: string; periodLabel?: string },
+): string {
+  const headerTarget = opts?.agentName ? ` — ${opts.agentName}` : "";
+  const headerPeriod = opts?.periodLabel ? ` (${opts.periodLabel})` : "";
+  const header = `*Lista de clientes encaminhados${headerTarget}${headerPeriod}*`;
+  const blocks = rows.map((lead, idx) => {
+    const name = lead.client_name?.trim() || "Cliente sem cadastro prévio";
+    const digits = String(lead.client_phone || "").replace(/\D/g, "");
+    const phoneDisplay = digits ? formatDisplayPhone(digits) : "Não informado";
+    const amountDisplay = formatCurrencyBrl(lead.sim_amount);
+    const instDisplay = formatCurrencyBrl(lead.sim_installment);
+    const termDisplay = lead.sim_term ? `${lead.sim_term}x` : "";
+    const profileLabel =
+      lead.client_profile === "PJ"
+        ? "PJ"
+        : lead.client_profile === "PF"
+        ? "PF"
+        : "";
+
+    const lines = [
+      `${idx + 1}. *${name}*`,
+      `Telefone: ${phoneDisplay}`,
+    ];
+    if (amountDisplay) {
+      lines.push(`Valor: ${amountDisplay}`);
+    }
+    if (termDisplay && instDisplay) {
+      lines.push(`Parcela: ${termDisplay} de ${instDisplay}${profileLabel ? ` (${profileLabel})` : ""}`);
+    } else if (instDisplay) {
+      lines.push(`Parcela: ${instDisplay}${profileLabel ? ` (${profileLabel})` : ""}`);
+    } else if (termDisplay) {
+      lines.push(`Prazo: ${termDisplay}${profileLabel ? ` (${profileLabel})` : ""}`);
+    } else if (profileLabel) {
+      lines.push(`Perfil: ${profileLabel}`);
+    }
+    lines.push(`Data/Hora: ${formatLeadShortTime(lead.created_at)}`);
+    return lines.join("\n");
+  });
+  return `${header}\n\n${blocks.join("\n\n")}`;
+}
 
 const RESERVED_TEAM_SLUGS = new Set([
   "painel",
@@ -220,12 +384,31 @@ export default function AttendantPanel() {
     [teams, setTeams] = useState<Team[]>([]),
     [batch, setBatch] = useState(1),
     [period, setPeriod] = useState("today"),
+    [customStartDate, setCustomStartDate] = useState(() => spTodayIso()),
+    [customEndDate, setCustomEndDate] = useState(() => spTodayIso()),
+    [appliedCustomRange, setAppliedCustomRange] = useState(() => {
+      const today = spTodayIso();
+      return { startDate: today, endDate: today };
+    }),
     [stats, setStats] = useState<any>(null),
     [copiedLink, setCopiedLink] = useState<string | null>(null),
     [verifiedTeams, setVerifiedTeams] = useState<Record<string, { online: boolean; agentCount: number }>>({}),
     [autoRefresh, setAutoRefresh] = useState(true),
     [refreshingStats, setRefreshingStats] = useState(false),
     [lastStatsAt, setLastStatsAt] = useState<number | null>(null);
+
+  // Top workspace mode & client leads audit state
+  const [mainTab, setMainTab] = useState<"teams" | "leads">("teams");
+  const [leadsList, setLeadsList] = useState<LeadRecord[]>([]);
+  const [leadsTotalCount, setLeadsTotalCount] = useState(0);
+  const [leadsLoading, setLeadsLoading] = useState(false);
+  const [leadAgentFilter, setLeadAgentFilter] = useState("");
+  const [leadTeamFilter, setLeadTeamFilter] = useState("");
+  const [leadStatusFilter, setLeadStatusFilter] = useState<"all" | "uncopied" | "copied">("all");
+  const [leadSearch, setLeadSearch] = useState("");
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [markingCopied, setMarkingCopied] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // Team navigation & drawer state
   const [activeTeamTab, setActiveTeamTab] = useState<string>("all");
@@ -355,13 +538,74 @@ export default function AttendantPanel() {
     setVerifiedTeams(Object.fromEntries(entries));
   };
 
+  const buildStatsPath = useCallback(
+    (p = period, range = appliedCustomRange) => {
+      const qs = new URLSearchParams({ period: p });
+      if (p === "custom") {
+        qs.set("startDate", range.startDate);
+        qs.set("endDate", range.endDate);
+      }
+      return `stats?${qs.toString()}`;
+    },
+    [period, appliedCustomRange],
+  );
+
+  const buildLeadsPath = useCallback(
+    (opts?: {
+      p?: string;
+      range?: { startDate: string; endDate: string };
+      agentId?: string;
+      teamId?: string;
+      status?: "all" | "uncopied" | "copied";
+      search?: string;
+      limit?: number;
+    }) => {
+      const p = opts?.p ?? period;
+      const range = opts?.range ?? appliedCustomRange;
+      const qs = new URLSearchParams({ period: p, limit: String(opts?.limit ?? 1000) });
+      if (p === "custom") {
+        qs.set("startDate", range.startDate);
+        qs.set("endDate", range.endDate);
+      }
+      const aId = opts?.agentId ?? leadAgentFilter;
+      const tId = opts?.teamId ?? leadTeamFilter;
+      const st = opts?.status ?? leadStatusFilter;
+      const q = (opts?.search ?? leadSearch).trim();
+      if (aId) qs.set("agentId", aId);
+      if (tId) qs.set("teamId", tId);
+      if (st && st !== "all") qs.set("status", st);
+      if (q) qs.set("search", q);
+      return `leads?${qs.toString()}`;
+    },
+    [period, appliedCustomRange, leadAgentFilter, leadTeamFilter, leadStatusFilter, leadSearch],
+  );
+
+  const fetchFilteredLeads = useCallback(
+    async (silent = false) => {
+      if (!authed) return;
+      if (!silent) setLeadsLoading(true);
+      try {
+        const res = await request(buildLeadsPath());
+        setLeadsList(res.leads || []);
+        setLeadsTotalCount(Number(res.total || 0));
+      } catch (e: any) {
+        if (!silent) setError(e.message);
+      } finally {
+        if (!silent) setLeadsLoading(false);
+      }
+    },
+    [authed, buildLeadsPath, request],
+  );
+
   const refresh = async () => {
     const [config, totals] = await Promise.all([
       request("config"),
-      request("stats?period=" + period),
+      request(buildStatsPath()),
     ]);
     applyServerSnapshot(config);
     setStats(totals);
+    setLeadsList(totals.leads || []);
+    setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
     setLastStatsAt(Date.now());
     verifyTeamsOnServer(config.teams || []).catch(() => {});
   };
@@ -372,21 +616,38 @@ export default function AttendantPanel() {
       refreshInFlightRef.current = true;
       setRefreshingStats(true);
       try {
+        const statsEndpoint = buildStatsPath();
         if (manual && !isDirtyRef.current) {
           const [config, totals] = await Promise.all([
             request("config"),
-            request("stats?period=" + period),
+            request(statsEndpoint),
           ]);
           if (!isDirtyRef.current) {
             applyServerSnapshot(config);
           }
           setStats(totals);
+          if (mainTab === "leads") {
+            const leadsRes = await request(buildLeadsPath());
+            setLeadsList(leadsRes.leads || []);
+            setLeadsTotalCount(Number(leadsRes.total || 0));
+          } else if (!leadAgentFilter && !leadTeamFilter && leadStatusFilter === "all" && !leadSearch.trim()) {
+            setLeadsList(totals.leads || []);
+            setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
+          }
           setLastStatsAt(Date.now());
           verifyTeamsOnServer(config.teams || []).catch(() => {});
           setNotice("Contadores e fila atualizados em tempo real.");
         } else {
-          const totals = await request("stats?period=" + period);
+          const totals = await request(statsEndpoint);
           setStats(totals);
+          if (mainTab === "leads") {
+            const leadsRes = await request(buildLeadsPath());
+            setLeadsList(leadsRes.leads || []);
+            setLeadsTotalCount(Number(leadsRes.total || 0));
+          } else if (!leadAgentFilter && !leadTeamFilter && leadStatusFilter === "all" && !leadSearch.trim()) {
+            setLeadsList(totals.leads || []);
+            setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
+          }
           setLastStatsAt(Date.now());
           if (manual) {
             setNotice("Contadores ao vivo atualizados (seu rascunho não salvo foi preservado).");
@@ -399,7 +660,7 @@ export default function AttendantPanel() {
         setRefreshingStats(false);
       }
     },
-    [authed, period, request],
+    [authed, buildStatsPath, buildLeadsPath, mainTab, leadAgentFilter, leadTeamFilter, leadStatusFilter, leadSearch, request],
   );
 
   useEffect(() => {
@@ -415,10 +676,12 @@ export default function AttendantPanel() {
       try {
         const config = await api("admin/config", "GET");
         if (!alive) return;
-        const totals = await api("admin/stats?period=" + period, "GET");
+        const totals = await api("admin/" + buildStatsPath(), "GET");
         if (!alive) return;
         applyServerSnapshot(config);
         setStats(totals);
+        setLeadsList(totals.leads || []);
+        setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
         setLastStatsAt(Date.now());
         skipNextStatsEffectRef.current = true;
         setAuthed(true);
@@ -455,10 +718,14 @@ export default function AttendantPanel() {
       return;
     }
     let alive = true;
-    request("stats?period=" + period)
+    request(buildStatsPath())
       .then((s) => {
         if (alive) {
           setStats(s);
+          if (!leadAgentFilter && !leadTeamFilter && leadStatusFilter === "all" && !leadSearch.trim()) {
+            setLeadsList(s.leads || []);
+            setLeadsTotalCount(Number(s.leadsTotal ?? (s.leads || []).length));
+          }
           setLastStatsAt(Date.now());
         }
       })
@@ -466,7 +733,25 @@ export default function AttendantPanel() {
     return () => {
       alive = false;
     };
-  }, [authed, period, request]);
+  }, [authed, period, appliedCustomRange, buildStatsPath, request]);
+
+  useEffect(() => {
+    if (!authed || mainTab !== "leads") return;
+    const timer = window.setTimeout(() => {
+      fetchFilteredLeads(false);
+    }, leadSearch ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [authed, mainTab, period, appliedCustomRange, leadAgentFilter, leadTeamFilter, leadStatusFilter, leadSearch, fetchFilteredLeads]);
+
+  // Mantém selecionados apenas leads visíveis e ainda não copiados
+  useEffect(() => {
+    const uncopiedMap = new Set(leadsList.filter((l) => !l.copied_at).map((l) => l.id));
+    setSelectedLeadIds((prev) => {
+      if (prev.length === 0) return prev;
+      const filtered = prev.filter((id) => uncopiedMap.has(id));
+      return filtered.length === prev.length ? prev : filtered;
+    });
+  }, [leadsList]);
 
   useEffect(() => {
     if (!authed || !autoRefresh) return;
@@ -1050,7 +1335,7 @@ export default function AttendantPanel() {
         agents: saved.agents,
         teams: saved.teams,
       });
-      const [totals] = await Promise.all([request("stats?period=" + period)]);
+      const totals = await request(buildStatsPath());
       setStats(totals);
       setLastStatsAt(Date.now());
       await verifyTeamsOnServer(saved.teams || []);
@@ -1075,15 +1360,212 @@ export default function AttendantPanel() {
   const clearHistory = () => {
     if (
       !confirm(
-        "Tem certeza que deseja limpar todo o histórico? Todos os atendimentos, encaminhamentos e contadores do painel serão zerados permanentemente.",
+        "Tem certeza que deseja limpar todo o histórico? Todos os atendimentos, encaminhamentos, dados de clientes e contadores do painel serão zerados permanentemente.",
       )
     )
       return;
     run(async () => {
       await request("clear-history", "POST", {});
+      setLeadsList([]);
+      setLeadsTotalCount(0);
       await refresh();
       setNotice("Histórico limpo com sucesso! Nenhum registro restante no painel.");
     });
+  };
+
+  const applyCustomPeriod = () => {
+    setError("");
+    if (!customStartDate || !customEndDate) {
+      setError("Escolha a data inicial e a data final.");
+      return;
+    }
+    if (customStartDate > customEndDate) {
+      setError("A data inicial não pode ser maior que a data final.");
+      return;
+    }
+    setAppliedCustomRange({ startDate: customStartDate, endDate: customEndDate });
+    setPeriod("custom");
+  };
+
+  const openAgentLeads = (agentId: string) => {
+    setSelectedLeadIds([]);
+    setLeadAgentFilter(agentId);
+    setMainTab("leads");
+  };
+
+  const toggleSelectLead = (lead: LeadRecord) => {
+    if (lead.copied_at) return;
+    setSelectedLeadIds((prev) =>
+      prev.includes(lead.id) ? prev.filter((id) => id !== lead.id) : [...prev, lead.id],
+    );
+  };
+
+  const toggleSelectAllUncopied = () => {
+    const selectableIds = leadsList.filter((l) => !l.copied_at).map((l) => l.id);
+    if (selectableIds.length === 0) return;
+    const selectedSet = new Set(selectedLeadIds);
+    const allSelected = selectableIds.every((id) => selectedSet.has(id));
+    setSelectedLeadIds(allSelected ? [] : selectableIds);
+  };
+
+  const copySelectedLeadsForWhatsApp = async () => {
+    if (markingCopied) return;
+    const selectedSet = new Set(selectedLeadIds);
+    const rowsToCopy = leadsList.filter((l) => selectedSet.has(l.id) && !l.copied_at);
+    if (rowsToCopy.length === 0) {
+      setError("Selecione pelo menos um cliente ainda não copiado.");
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    const activePeriodLabel =
+      period === "custom"
+        ? `${formatBrDate(appliedCustomRange.startDate)} a ${formatBrDate(appliedCustomRange.endDate)}`
+        : periods.find(([k]) => k === period)?.[1] || "Hoje";
+    const activeAgentName = leadAgentFilter
+      ? stats?.agents?.find((x: any) => x.id === leadAgentFilter)?.name
+      : undefined;
+
+    const text = formatLeadsListForWhatsApp(rowsToCopy, {
+      agentName: activeAgentName,
+      periodLabel: activePeriodLabel,
+    });
+
+    const copiedOk = await copyTextReliable(text);
+    if (!copiedOk) {
+      setError("Não foi possível acessar a área de transferência do navegador. Tente novamente.");
+      return;
+    }
+
+    setMarkingCopied(true);
+    try {
+      const idsToMark = rowsToCopy.map((r) => r.id);
+      const res = await request("leads/mark-copied", "POST", {
+        leadIds: idsToMark,
+        copied: true,
+      });
+      const markedSet = new Set<string>(res.updatedIds || idsToMark);
+      const ts = Number(res.copiedAt || Date.now());
+      setLeadsList((prev) => {
+        const updated = prev.map((l) =>
+          markedSet.has(l.id) ? { ...l, copied_at: l.copied_at ?? ts } : l,
+        );
+        return leadStatusFilter === "uncopied"
+          ? updated.filter((l) => !l.copied_at)
+          : updated;
+      });
+      setSelectedLeadIds([]);
+      const totals = await request(buildStatsPath());
+      setStats(totals);
+      setNotice(
+        `${rowsToCopy.length} cliente${rowsToCopy.length === 1 ? "" : "s"} copiado${rowsToCopy.length === 1 ? "" : "s"} para enviar no WhatsApp! Já marcado${rowsToCopy.length === 1 ? "" : "s"} como copiado${rowsToCopy.length === 1 ? "" : "s"} (não será selecionado novamente).`,
+      );
+    } catch (e: any) {
+      setError(
+        e.message ||
+          "A lista foi copiada, mas houve falha ao registrar como já copiado no servidor.",
+      );
+    } finally {
+      setMarkingCopied(false);
+    }
+  };
+
+  const restoreCopiedLead = async (lead: LeadRecord) => {
+    if (markingCopied) return;
+    setMarkingCopied(true);
+    setError("");
+    setNotice("");
+    try {
+      await request("leads/mark-copied", "POST", {
+        leadIds: [lead.id],
+        copied: false,
+      });
+      setLeadsList((prev) => {
+        const updated = prev.map((l) =>
+          l.id === lead.id ? { ...l, copied_at: null } : l,
+        );
+        return leadStatusFilter === "copied"
+          ? updated.filter((l) => !!l.copied_at)
+          : updated;
+      });
+      const totals = await request(buildStatsPath());
+      setStats(totals);
+      setNotice(`Cliente "${lead.client_name || "sem nome"}" voltou para a fila de seleção.`);
+    } catch (e: any) {
+      setError(e.message || "Erro ao reativar cliente para cópia.");
+    } finally {
+      setMarkingCopied(false);
+    }
+  };
+
+  const exportLeadsCsv = async () => {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    setError("");
+    try {
+      const res = await request(buildLeadsPath({ limit: 5000 }));
+      const rows: LeadRecord[] = res.leads || [];
+      if (rows.length === 0) {
+        setError("Não há clientes para exportar neste filtro/período.");
+        return;
+      }
+      const header = [
+        "Data/Hora (Brasilia)",
+        "Nome do Cliente",
+        "WhatsApp do Cliente",
+        "Perfil",
+        "Valor Solicitado",
+        "Parcelas",
+        "Valor da Parcela",
+        "Atendente Destino",
+        "WhatsApp Atendente",
+        "Origem / Equipe",
+        "Status Cópia",
+      ];
+      const lines = [
+        header.map(escapeCsvCell).join(";"),
+        ...rows.map((r) => {
+          const originLabel =
+            r.route_source === "direct"
+              ? "Link direto"
+              : r.team_name
+              ? `${r.team_name} (/${r.team_slug || ""})`
+              : "Site Principal (/)";
+          return [
+            formatLeadDateTime(r.created_at),
+            r.client_name || "Sem nome (anterior)",
+            r.client_phone ? formatDisplayPhone(r.client_phone) : "",
+            r.client_profile || "",
+            formatCurrencyBrl(r.sim_amount),
+            r.sim_term ? `${r.sim_term}x` : "",
+            formatCurrencyBrl(r.sim_installment),
+            r.agent_name,
+            formatDisplayPhone(r.agent_phone),
+            originLabel,
+            r.copied_at ? `Copiado em ${formatLeadDateTime(r.copied_at)}` : "Pendente",
+          ]
+            .map(escapeCsvCell)
+            .join(";");
+        }),
+      ];
+      const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+        type: "text/csv;charset=utf-8;",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `clientes-zmscd-${spTodayIso()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setNotice(`Exportação concluída (${rows.length} registros).`);
+    } catch (e: any) {
+      setError(e.message || "Erro ao exportar CSV.");
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const handleDragStart = (e: React.DragEvent, agentId: string) => {
@@ -1553,7 +2035,8 @@ export default function AttendantPanel() {
                         <td className="agent-counts-cell">
                           <div className="agent-counts-today">Hoje: {todayTotal}</div>
                           <div className="agent-counts-period">
-                            {counts?.new_clients ?? 0} atend. · {counts?.deliveries ?? 0} encam.
+                            {counts?.new_clients ?? 0} cliente{(counts?.new_clients ?? 0) === 1 ? "" : "s"} ·{" "}
+                            {counts?.identified_leads ?? 0} c/ zap
                           </div>
                         </td>
 
@@ -1565,11 +2048,31 @@ export default function AttendantPanel() {
 
                         <td>
                           {isMirrored ? (
-                            <span style={{ fontSize: 12, color: "#94a3b8" }}>
-                              Espelhado do Site Principal
-                            </span>
+                            <div className="agent-actions-cell">
+                              <span style={{ fontSize: 12, color: "#94a3b8" }}>
+                                Espelhado do Site Principal
+                              </span>
+                              {!isNewUnsaved && (
+                                <button
+                                  type="button"
+                                  className="btn-sm"
+                                  onClick={() => openAgentLeads(a.id)}
+                                >
+                                  Ver clientes ({counts?.new_clients ?? 0})
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <div className="agent-actions-cell">
+                              {!isNewUnsaved && (
+                                <button
+                                  type="button"
+                                  className="btn-sm"
+                                  onClick={() => openAgentLeads(a.id)}
+                                >
+                                  Clientes ({counts?.new_clients ?? 0})
+                                </button>
+                              )}
                               {teams.some((t) => !t.sync_mode || t.sync_mode === "independent") && (
                                 <select
                                   aria-label={`Mover ${a.name} para equipe`}
@@ -1851,9 +2354,9 @@ export default function AttendantPanel() {
                 ZM <span>SCD</span>
               </div>
             </div>
-            <h1>Painel de Atendentes e Equipes</h1>
+            <h1>Painel de Atendentes e Clientes</h1>
             <p className="panel-subtitle">
-              Números separados por equipe, rodízio ordenado por lote e fila em tempo real
+              Controle de clientes encaminhados por atendente, datas personalizadas, equipes e rodízio ordenado
             </p>
           </div>
 
@@ -1899,6 +2402,8 @@ export default function AttendantPanel() {
                     setStats(null);
                     setAgents([]);
                     setTeams([]);
+                    setLeadsList([]);
+                    setLeadsTotalCount(0);
                     resetEditAgent();
                     resetTeamForm();
                   })
@@ -1935,12 +2440,14 @@ export default function AttendantPanel() {
                 const data = await api("login", "POST", { password });
                 const nextToken = data.token || "";
                 const config = await api("admin/config", "GET", undefined, nextToken || undefined);
-                const totals = await api("admin/stats?period=" + period, "GET", undefined, nextToken || undefined);
+                const totals = await api("admin/" + buildStatsPath(), "GET", undefined, nextToken || undefined);
                 setPassword("");
                 tokenRef.current = nextToken;
                 setToken(nextToken);
                 applyServerSnapshot(config);
                 setStats(totals);
+                setLeadsList(totals.leads || []);
+                setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
                 setLastStatsAt(Date.now());
                 skipNextStatsEffectRef.current = true;
                 setAuthed(true);
@@ -2004,196 +2511,716 @@ export default function AttendantPanel() {
             </div>
 
             <div className="panel-metrics">
-              {periods.map(([key, label]) => (
-                <button
-                  type="button"
-                  className={`metric-card ${period === key ? "selected" : ""}`}
-                  key={key}
-                  onClick={() => setPeriod(key)}
-                >
-                  <span className="metric-card-label">{label}</span>
-                  <strong className="metric-card-value">{stats?.totals?.[key] ?? "—"}</strong>
-                  <span className="metric-card-sub">atendimentos</span>
-                </button>
-              ))}
+              {periods.map(([key, label]) => {
+                const cardValue =
+                  key === "custom"
+                    ? period === "custom"
+                      ? (stats?.customTotal ?? "—")
+                      : "Datas"
+                    : (stats?.totals?.[key] ?? "—");
+                const cardSub =
+                  key === "custom"
+                    ? period === "custom" && stats?.startDate && stats?.endDate
+                      ? `${formatBrDate(stats.startDate)} → ${formatBrDate(stats.endDate)}`
+                      : "escolher período"
+                    : "atendimentos";
+                return (
+                  <button
+                    type="button"
+                    className={`metric-card ${period === key ? "selected" : ""}`}
+                    key={key}
+                    onClick={() => setPeriod(key)}
+                  >
+                    <span className="metric-card-label">{label}</span>
+                    <strong className="metric-card-value">{cardValue}</strong>
+                    <span className="metric-card-sub">{cardSub}</span>
+                  </button>
+                );
+              })}
             </div>
+
+            {period === "custom" && (
+              <form
+                className="custom-date-bar"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  applyCustomPeriod();
+                }}
+              >
+                <div className="custom-date-inputs">
+                  <label>
+                    Data inicial
+                    <input
+                      type="date"
+                      value={customStartDate}
+                      max={customEndDate || undefined}
+                      onChange={(e) => setCustomStartDate(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Data final
+                    <input
+                      type="date"
+                      value={customEndDate}
+                      min={customStartDate || undefined}
+                      onChange={(e) => setCustomEndDate(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <button type="submit" className="primary">
+                    Aplicar período
+                  </button>
+                </div>
+                {stats?.startDate && stats?.endDate && (
+                  <div className="custom-date-summary">
+                    Período ativo: <strong>{formatBrDate(stats.startDate)}</strong> até{" "}
+                    <strong>{formatBrDate(stats.endDate)}</strong> ·{" "}
+                    <strong>{stats.customTotal ?? 0}</strong> atendimento
+                    {Number(stats.customTotal ?? 0) === 1 ? "" : "s"}
+                  </div>
+                )}
+              </form>
+            )}
+
             <p className="panel-note">
               Horário de Brasília (São Paulo). Os períodos de 7, 15 e 30 dias incluem hoje. Rodízio em ordem contínua por equipe: números pausados ou recém-adicionados aguardam a vez normal na fila.
             </p>
 
-            {/* Navegação de equipes */}
-            <div className="team-nav-bar">
-              <div className="team-tabs" role="tablist" aria-label="Filtrar por equipe">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTeamTab === "all"}
-                  className={`team-tab-btn ${activeTeamTab === "all" ? "is-active" : ""}`}
-                  onClick={() => setActiveTeamTab("all")}
-                >
-                  Todas as equipes{" "}
-                  <span className="team-tab-count">({1 + teams.length})</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTeamTab === "__general__"}
-                  className={`team-tab-btn ${activeTeamTab === "__general__" ? "is-active" : ""}`}
-                  onClick={() => setActiveTeamTab("__general__")}
-                >
-                  Site Principal (/){" "}
-                  <span className="team-tab-count">
-                    {generalActiveCount}/{generalAgents.length}
-                  </span>
-                </button>
-                {teams.map((t) => {
-                  const sm: SyncMode = t.sync_mode || "independent";
-                  const mirrored = sm === "general_same" || sm === "general_reverse";
-                  const countPool = mirrored
-                    ? generalAgents
-                    : sortedAgents.filter((a) => a.team_id === t.id);
-                  const activeCnt = countPool.filter((a) => a.active).length;
-                  return (
-                    <button
-                      type="button"
-                      key={t.id}
-                      role="tab"
-                      aria-selected={activeTeamTab === t.id}
-                      className={`team-tab-btn ${activeTeamTab === t.id ? "is-active" : ""}`}
-                      onClick={() => setActiveTeamTab(t.id)}
-                    >
-                      {t.name}{" "}
-                      <span className="team-tab-count">
-                        {activeCnt}/{countPool.length}
-                      </span>
-                      {sm === "general_reverse" && (
-                        <span className="team-tab-mode"> ⇄ Inverso</span>
-                      )}
-                      {sm === "general_same" && (
-                        <span className="team-tab-mode"> = Espelho</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
+            {/* Navegação principal: Clientes por Atendente vs Equipes e Rodízio */}
+            <div className="workspace-mode-bar" role="tablist" aria-label="Modo do painel">
               <button
                 type="button"
-                className="primary"
-                onClick={() => {
-                  if (teamEditorOpen && !editingTeam) {
-                    resetTeamForm();
-                  } else {
-                    setEditingTeam(null);
-                    setTeamName("");
-                    setTeamSlug("");
-                    setTeamSlugTouched(false);
-                    setTeamBatch(1);
-                    setTeamSyncMode("independent");
-                    setTeamEditorOpen(true);
-                  }
-                }}
+                role="tab"
+                aria-selected={mainTab === "leads"}
+                className={`workspace-mode-btn ${mainTab === "leads" ? "is-active" : ""}`}
+                onClick={() => setMainTab("leads")}
               >
-                {teamEditorOpen && !editingTeam ? "Fechar formulário" : "+ Nova equipe"}
+                <span>Clientes por Atendente</span>
+                <span className="workspace-mode-count">
+                  {stats?.leadsTotal ?? leadsTotalCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mainTab === "teams"}
+                className={`workspace-mode-btn ${mainTab === "teams" ? "is-active" : ""}`}
+                onClick={() => setMainTab("teams")}
+              >
+                <span>Equipes e Rodízio</span>
+                <span className="workspace-mode-count">{1 + teams.length}</span>
               </button>
             </div>
 
-            {teamEditorOpen && (
-              <section className="team-editor-card">
-                <div className="team-editor-header">
-                  <h2>{editingTeam ? `Editar equipe: ${editingTeam.name}` : "Criar nova equipe"}</h2>
-                  <button type="button" className="btn-sm ghost" onClick={resetTeamForm}>
-                    Fechar
+            {mainTab === "leads" ? (
+              (() => {
+                const selectedSet = new Set(selectedLeadIds);
+                const selectableLeads = leadsList.filter((l) => !l.copied_at);
+                const copiedLeadsCount = leadsList.length - selectableLeads.length;
+                const allSelectableChecked =
+                  selectableLeads.length > 0 &&
+                  selectableLeads.every((l) => selectedSet.has(l.id));
+                const selectedCount = selectableLeads.filter((l) => selectedSet.has(l.id)).length;
+
+                return (
+                  <section className="leads-workspace" aria-label="Auditoria de clientes por atendente">
+                    <div className="leads-section-head">
+                      <div>
+                        <h2>Clientes encaminhados por atendente</h2>
+                        <p>
+                          Selecione o atendente e o período, marque os clientes desejados e copie a lista formatada para enviar direto no WhatsApp. Clientes já copiados ficam apagados e não são mais selecionados.
+                        </p>
+                      </div>
+                      <div className="leads-period-label">
+                        {period === "custom"
+                          ? `Período: ${formatBrDate(appliedCustomRange.startDate)} a ${formatBrDate(appliedCustomRange.endDate)}`
+                          : `Período: ${periods.find(([k]) => k === period)?.[1] || "Hoje"}`}
+                      </div>
+                    </div>
+
+                    {/* Cards separados por atendente */}
+                    <div className="lead-agents-grid">
+                      <button
+                        type="button"
+                        className={`lead-agent-card ${leadAgentFilter === "" ? "is-selected" : ""}`}
+                        onClick={() => {
+                          setSelectedLeadIds([]);
+                          setLeadAgentFilter("");
+                        }}
+                      >
+                        <div className="lead-agent-card-top">
+                          <span className="lead-agent-card-name">Todos os atendentes</span>
+                          <span className="lead-agent-card-scope">Visão geral</span>
+                        </div>
+                        <div className="lead-agent-card-num">
+                          {stats?.leadsTotal ?? leadsTotalCount}
+                        </div>
+                        <div className="lead-agent-card-meta">
+                          <span>
+                            {(stats?.agents || []).reduce(
+                              (acc: number, x: any) => acc + Number(x.uncopied_leads ?? 0),
+                              0,
+                            )}{" "}
+                            p/ copiar
+                          </span>
+                          <span>
+                            {(stats?.agents || []).reduce(
+                              (acc: number, x: any) => acc + Number(x.identified_leads || 0),
+                              0,
+                            )}{" "}
+                            c/ WhatsApp
+                          </span>
+                        </div>
+                      </button>
+
+                      {(stats?.agents || [])
+                        .filter((a: any) => !a.deleted || Number(a.new_clients || 0) > 0)
+                        .map((a: any) => {
+                          const teamObj = a.team_id ? teams.find((t) => t.id === a.team_id) : null;
+                          const scopeLabel = teamObj
+                            ? `${teamObj.name} (/${teamObj.slug})`
+                            : "Site Principal (/)";
+                          const isSelected = leadAgentFilter === a.id;
+                          return (
+                            <button
+                              type="button"
+                              key={a.id}
+                              className={`lead-agent-card ${isSelected ? "is-selected" : ""} ${!a.active || a.deleted ? "is-muted" : ""}`}
+                              onClick={() => {
+                                setSelectedLeadIds([]);
+                                setLeadAgentFilter(isSelected ? "" : a.id);
+                              }}
+                            >
+                              <div className="lead-agent-card-top">
+                                <span className="lead-agent-card-name">{a.name}</span>
+                                <span
+                                  className={`lead-agent-card-status ${a.deleted ? "deleted" : a.active ? "active" : "paused"}`}
+                                >
+                                  {a.deleted ? "Excluído" : a.active ? "Ativo" : "Pausado"}
+                                </span>
+                              </div>
+                              <div className="lead-agent-card-phone">
+                                {formatDisplayPhone(a.phone)} · {scopeLabel}
+                              </div>
+                              <div className="lead-agent-card-bottom">
+                                <div className="lead-agent-card-num">{Number(a.new_clients || 0)}</div>
+                                <div className="lead-agent-card-meta">
+                                  <span>{Number(a.uncopied_leads ?? 0)} p/ copiar</span>
+                                  <span>Hoje: {Number(a.today_deliveries || 0)}</span>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    {/* Filtros + Status + Busca + Exportar CSV */}
+                    <div className="leads-toolbar">
+                      <label className="leads-filter-field">
+                        Atendente
+                        <select
+                          value={leadAgentFilter}
+                          onChange={(e) => {
+                            setSelectedLeadIds([]);
+                            setLeadAgentFilter(e.target.value);
+                          }}
+                        >
+                          <option value="">Todos os atendentes</option>
+                          {(stats?.agents || [])
+                            .filter((a: any) => !a.deleted || Number(a.new_clients || 0) > 0)
+                            .map((a: any) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name} ({Number(a.new_clients || 0)})
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+
+                      <label className="leads-filter-field">
+                        Canal / Equipe
+                        <select
+                          value={leadTeamFilter}
+                          onChange={(e) => {
+                            setSelectedLeadIds([]);
+                            setLeadTeamFilter(e.target.value);
+                          }}
+                        >
+                          <option value="">Todas as origens</option>
+                          <option value="__general__">Site Principal (/)</option>
+                          <option value="__direct__">Link direto (/atendimento)</option>
+                          {teams.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} (/{t.slug})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="leads-filter-field">
+                        Situação da cópia
+                        <select
+                          value={leadStatusFilter}
+                          onChange={(e) => {
+                            setSelectedLeadIds([]);
+                            setLeadStatusFilter(e.target.value as "all" | "uncopied" | "copied");
+                          }}
+                        >
+                          <option value="all">Todos os clientes</option>
+                          <option value="uncopied">Somente não copiados</option>
+                          <option value="copied">Já copiados (apagados)</option>
+                        </select>
+                      </label>
+
+                      <label className="leads-filter-field leads-search-field">
+                        Buscar cliente ou WhatsApp
+                        <input
+                          type="search"
+                          placeholder="Ex: Maria, 1199999..."
+                          value={leadSearch}
+                          onChange={(e) => setLeadSearch(e.target.value)}
+                          maxLength={80}
+                        />
+                      </label>
+
+                      <div className="leads-toolbar-actions">
+                        {(leadAgentFilter || leadTeamFilter || leadStatusFilter !== "all" || leadSearch) && (
+                          <button
+                            type="button"
+                            className="ghost"
+                            onClick={() => {
+                              setSelectedLeadIds([]);
+                              setLeadAgentFilter("");
+                              setLeadTeamFilter("");
+                              setLeadStatusFilter("all");
+                              setLeadSearch("");
+                            }}
+                          >
+                            Limpar filtros
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={exportingCsv}
+                          onClick={exportLeadsCsv}
+                        >
+                          {exportingCsv ? "Exportando…" : "Exportar CSV"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Barra de Seleção e Cópia em Lote para WhatsApp */}
+                    <div className="leads-selection-bar">
+                      <div className="leads-selection-left">
+                        <button
+                          type="button"
+                          disabled={selectableLeads.length === 0 || markingCopied}
+                          onClick={toggleSelectAllUncopied}
+                        >
+                          {allSelectableChecked
+                            ? "Desmarcar todos"
+                            : `Selecionar todos (${selectableLeads.length})`}
+                        </button>
+                        {selectedCount > 0 && !allSelectableChecked && (
+                          <button
+                            type="button"
+                            className="ghost"
+                            disabled={markingCopied}
+                            onClick={() => setSelectedLeadIds([])}
+                          >
+                            Limpar seleção
+                          </button>
+                        )}
+                        <span className="leads-selection-counter">
+                          <strong>{selectedCount}</strong> selecionado{selectedCount === 1 ? "" : "s"} ·{" "}
+                          {selectableLeads.length} pendente{selectableLeads.length === 1 ? "" : "s"} ·{" "}
+                          {copiedLeadsCount} já copiado{copiedLeadsCount === 1 ? "" : "s"}
+                        </span>
+                      </div>
+
+                      <div className="leads-selection-right">
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={selectedCount === 0 || markingCopied}
+                          onClick={copySelectedLeadsForWhatsApp}
+                        >
+                          {markingCopied
+                            ? "Copiando e salvando…"
+                            : selectedCount > 0
+                            ? `Copiar selecionados p/ WhatsApp (${selectedCount})`
+                            : "Copiar selecionados p/ WhatsApp"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="leads-table-meta">
+                      <span>
+                        {leadsLoading
+                          ? "Carregando registros…"
+                          : `Mostrando ${leadsList.length} de ${leadsTotalCount} cliente${leadsTotalCount === 1 ? "" : "s"} encaminhado${leadsTotalCount === 1 ? "" : "s"}`}
+                      </span>
+                      {leadAgentFilter && (
+                        <span className="leads-active-agent-note">
+                          Atendente filtrado:{" "}
+                          <strong>
+                            {stats?.agents?.find((x: any) => x.id === leadAgentFilter)?.name || "Selecionado"}
+                          </strong>{" "}
+                          <button
+                            type="button"
+                            className="btn-sm ghost"
+                            onClick={() => {
+                              setSelectedLeadIds([]);
+                              setLeadAgentFilter("");
+                            }}
+                          >
+                            Mostrar todos
+                          </button>
+                        </span>
+                      )}
+                    </div>
+
+                    {leadsList.length === 0 ? (
+                      <div className="team-empty-state">
+                        Nenhum cliente encaminhado encontrado para este filtro e período.
+                      </div>
+                    ) : (
+                      <div className="team-table-wrap">
+                        <table className="team-table leads-table">
+                          <thead>
+                            <tr>
+                              <th className="leads-check-col">
+                                <input
+                                  type="checkbox"
+                                  className="lead-checkbox"
+                                  aria-label="Selecionar todos os clientes não copiados"
+                                  checked={allSelectableChecked}
+                                  disabled={selectableLeads.length === 0 || markingCopied}
+                                  onChange={toggleSelectAllUncopied}
+                                />
+                              </th>
+                              <th>Data / Hora</th>
+                              <th>Nome do Cliente</th>
+                              <th>WhatsApp</th>
+                              <th>Valor / Parcela</th>
+                              <th>Atendente Destino</th>
+                              <th>Origem</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {leadsList.map((lead) => {
+                              const clientDigits = String(lead.client_phone || "").replace(/\D/g, "");
+                              const isCopiedRow = Boolean(lead.copied_at);
+                              const isChecked = !isCopiedRow && selectedSet.has(lead.id);
+                              const isCopiedClient = copiedLink === `cl-${lead.id}`;
+                              const amountStr = formatCurrencyBrl(lead.sim_amount);
+                              const instStr = formatCurrencyBrl(lead.sim_installment);
+                              const originLabel =
+                                lead.route_source === "direct"
+                                  ? "Link direto"
+                                  : lead.team_name
+                                  ? `${lead.team_name} (/${lead.team_slug || ""})`
+                                  : "Site Principal (/)";
+                              return (
+                                <tr
+                                  key={lead.id}
+                                  className={`team-agent-row ${isCopiedRow ? "is-copied-lead" : ""} ${isChecked ? "is-selected-lead" : ""}`}
+                                >
+                                  <td className="leads-check-col">
+                                    <input
+                                      type="checkbox"
+                                      className="lead-checkbox"
+                                      aria-label={`Selecionar ${lead.client_name || "cliente"}`}
+                                      checked={isChecked}
+                                      disabled={isCopiedRow || markingCopied}
+                                      title={
+                                        isCopiedRow
+                                          ? `Já copiado em ${formatLeadShortTime(lead.copied_at)}`
+                                          : "Selecionar para copiar na lista do WhatsApp"
+                                      }
+                                      onChange={() => toggleSelectLead(lead)}
+                                    />
+                                  </td>
+                                  <td className="lead-time-cell">{formatLeadDateTime(lead.created_at)}</td>
+                                  <td>
+                                    <div className={lead.client_name ? "lead-client-name" : "lead-missing"}>
+                                      {lead.client_name || "Sem cadastro prévio"}
+                                    </div>
+                                    {isCopiedRow && (
+                                      <div className="lead-copied-note">
+                                        Já copiado em {formatLeadShortTime(lead.copied_at)}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td>
+                                    {clientDigits ? (
+                                      <div className="lead-phone-cell">
+                                        <span className="agent-phone-mono">
+                                          {formatDisplayPhone(clientDigits)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className={`btn-sm ${isCopiedClient ? "btn-copied" : ""}`}
+                                          onClick={() => copyLink(clientDigits, `cl-${lead.id}`)}
+                                        >
+                                          {isCopiedClient ? "Copiado" : "Copiar"}
+                                        </button>
+                                        <a
+                                          href={`https://wa.me/${clientDigits}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="panel-link-btn btn-sm"
+                                        >
+                                          Chamar ↗
+                                        </a>
+                                      </div>
+                                    ) : (
+                                      <span className="lead-missing">—</span>
+                                    )}
+                                  </td>
+                                  <td className="lead-sim-cell">
+                                    {amountStr || instStr || lead.sim_term ? (
+                                      <>
+                                        <div className="lead-sim-amount">
+                                          {amountStr || "Simulação"}
+                                        </div>
+                                        <div className="lead-sim-meta">
+                                          {lead.sim_term && instStr
+                                            ? `${lead.sim_term}x de ${instStr}`
+                                            : instStr
+                                            ? `Parcela ${instStr}`
+                                            : lead.sim_term
+                                            ? `${lead.sim_term}x`
+                                            : ""}
+                                          {lead.client_profile ? ` · ${lead.client_profile}` : ""}
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <span className="lead-missing">—</span>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <div className="lead-dest-cell">
+                                      <strong>{lead.agent_name}</strong>
+                                      <span className="agent-phone-mono">
+                                        {formatDisplayPhone(lead.agent_phone)}
+                                      </span>
+                                      {leadAgentFilter !== lead.agent_id && (
+                                        <button
+                                          type="button"
+                                          className="btn-sm ghost"
+                                          onClick={() => {
+                                            setSelectedLeadIds([]);
+                                            setLeadAgentFilter(lead.agent_id);
+                                          }}
+                                        >
+                                          Filtrar
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="lead-origin-cell">
+                                    <div className="lead-origin-stack">
+                                      <span>{originLabel}</span>
+                                      {isCopiedRow && (
+                                        <button
+                                          type="button"
+                                          className="btn-sm ghost"
+                                          disabled={markingCopied}
+                                          onClick={() => restoreCopiedLead(lead)}
+                                          title="Voltar este cliente para a fila se copiou por engano"
+                                        >
+                                          Reativar
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                );
+              })()
+            ) : (
+              <>
+                {/* Navegação de equipes */}
+                <div className="team-nav-bar">
+                  <div className="team-tabs" role="tablist" aria-label="Filtrar por equipe">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTeamTab === "all"}
+                      className={`team-tab-btn ${activeTeamTab === "all" ? "is-active" : ""}`}
+                      onClick={() => setActiveTeamTab("all")}
+                    >
+                      Todas as equipes{" "}
+                      <span className="team-tab-count">({1 + teams.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTeamTab === "__general__"}
+                      className={`team-tab-btn ${activeTeamTab === "__general__" ? "is-active" : ""}`}
+                      onClick={() => setActiveTeamTab("__general__")}
+                    >
+                      Site Principal (/){" "}
+                      <span className="team-tab-count">
+                        {generalActiveCount}/{generalAgents.length}
+                      </span>
+                    </button>
+                    {teams.map((t) => {
+                      const sm: SyncMode = t.sync_mode || "independent";
+                      const mirrored = sm === "general_same" || sm === "general_reverse";
+                      const countPool = mirrored
+                        ? generalAgents
+                        : sortedAgents.filter((a) => a.team_id === t.id);
+                      const activeCnt = countPool.filter((a) => a.active).length;
+                      return (
+                        <button
+                          type="button"
+                          key={t.id}
+                          role="tab"
+                          aria-selected={activeTeamTab === t.id}
+                          className={`team-tab-btn ${activeTeamTab === t.id ? "is-active" : ""}`}
+                          onClick={() => setActiveTeamTab(t.id)}
+                        >
+                          {t.name}{" "}
+                          <span className="team-tab-count">
+                            {activeCnt}/{countPool.length}
+                          </span>
+                          {sm === "general_reverse" && (
+                            <span className="team-tab-mode"> ⇄ Inverso</span>
+                          )}
+                          {sm === "general_same" && (
+                            <span className="team-tab-mode"> = Espelho</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      if (teamEditorOpen && !editingTeam) {
+                        resetTeamForm();
+                      } else {
+                        setEditingTeam(null);
+                        setTeamName("");
+                        setTeamSlug("");
+                        setTeamSlugTouched(false);
+                        setTeamBatch(1);
+                        setTeamSyncMode("independent");
+                        setTeamEditorOpen(true);
+                      }
+                    }}
+                  >
+                    {teamEditorOpen && !editingTeam ? "Fechar formulário" : "+ Nova equipe"}
                   </button>
                 </div>
-                <form
-                  className="team-editor-grid"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    stageSaveTeam();
-                  }}
-                >
-                  <label>
-                    Nome da equipe
-                    <input
-                      placeholder="Ex: Equipe 2, Equipe 3, Consignado"
-                      value={teamName}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setTeamName(val);
-                        if (!teamSlugTouched && !editingTeam) {
-                          setTeamSlug(suggestTeamSlug(val));
-                        }
+
+                {teamEditorOpen && (
+                  <section className="team-editor-card">
+                    <div className="team-editor-header">
+                      <h2>{editingTeam ? `Editar equipe: ${editingTeam.name}` : "Criar nova equipe"}</h2>
+                      <button type="button" className="btn-sm ghost" onClick={resetTeamForm}>
+                        Fechar
+                      </button>
+                    </div>
+                    <form
+                      className="team-editor-grid"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        stageSaveTeam();
                       }}
-                      required
-                      maxLength={80}
-                    />
-                  </label>
-                  <label>
-                    URL ({origin}/{teamSlug || "equipe2"})
-                    <input
-                      placeholder="equipe2"
-                      value={teamSlug}
-                      onChange={(e) => {
-                        setTeamSlugTouched(true);
-                        setTeamSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
-                      }}
-                      required
-                      maxLength={49}
-                    />
-                  </label>
-                  <label>
-                    Lote (por vez)
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000}
-                      value={teamBatch}
-                      onChange={(e) => setTeamBatch(Number(e.target.value))}
-                    />
-                  </label>
-                  <label>
-                    Origem dos números
-                    <select
-                      value={teamSyncMode}
-                      onChange={(e) => setTeamSyncMode(e.target.value as SyncMode)}
                     >
-                      <option value="independent">Lista própria (manual)</option>
-                      <option value="general_reverse">Espelho do Site Principal (de trás pra frente)</option>
-                      <option value="general_same">Espelho do Site Principal (mesma ordem)</option>
-                    </select>
-                  </label>
-                  <div className="team-editor-actions">
-                    <button type="submit" className="primary">
-                      {editingTeam ? "Aplicar" : "Criar equipe"}
-                    </button>
-                  </div>
-                </form>
-              </section>
-            )}
+                      <label>
+                        Nome da equipe
+                        <input
+                          placeholder="Ex: Equipe 2, Equipe 3, Consignado"
+                          value={teamName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setTeamName(val);
+                            if (!teamSlugTouched && !editingTeam) {
+                              setTeamSlug(suggestTeamSlug(val));
+                            }
+                          }}
+                          required
+                          maxLength={80}
+                        />
+                      </label>
+                      <label>
+                        URL ({origin}/{teamSlug || "equipe2"})
+                        <input
+                          placeholder="equipe2"
+                          value={teamSlug}
+                          onChange={(e) => {
+                            setTeamSlugTouched(true);
+                            setTeamSlug(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
+                          }}
+                          required
+                          maxLength={49}
+                        />
+                      </label>
+                      <label>
+                        Lote (por vez)
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000}
+                          value={teamBatch}
+                          onChange={(e) => setTeamBatch(Number(e.target.value))}
+                        />
+                      </label>
+                      <label>
+                        Origem dos números
+                        <select
+                          value={teamSyncMode}
+                          onChange={(e) => setTeamSyncMode(e.target.value as SyncMode)}
+                        >
+                          <option value="independent">Lista própria (manual)</option>
+                          <option value="general_reverse">Espelho do Site Principal (de trás pra frente)</option>
+                          <option value="general_same">Espelho do Site Principal (mesma ordem)</option>
+                        </select>
+                      </label>
+                      <div className="team-editor-actions">
+                        <button type="submit" className="primary">
+                          {editingTeam ? "Aplicar" : "Criar equipe"}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                )}
 
-            {/* Equipes estritamente separadas */}
-            <div className="team-workspaces">
-              {(activeTeamTab === "all" || activeTeamTab === "__general__") && renderGeneralWorkspace()}
-              {teams
-                .filter((t) => activeTeamTab === "all" || activeTeamTab === t.id)
-                .map((t) => renderCreatedTeamWorkspace(t))}
-            </div>
+                {/* Equipes estritamente separadas */}
+                <div className="team-workspaces">
+                  {(activeTeamTab === "all" || activeTeamTab === "__general__") && renderGeneralWorkspace()}
+                  {teams
+                    .filter((t) => activeTeamTab === "all" || activeTeamTab === t.id)
+                    .map((t) => renderCreatedTeamWorkspace(t))}
+                </div>
 
-            {!!stats?.agents?.some((a: any) => a.deleted) && (
-              <section className="panel-card" style={{ marginTop: 22 }}>
-                <h2 style={{ fontSize: 15, margin: "0 0 10px", color: "#f8fafc" }}>
-                  Histórico de atendentes excluídos
-                </h2>
-                {stats.agents
-                  .filter((a: any) => a.deleted)
-                  .map((a: any) => (
-                    <p key={a.id} style={{ fontSize: 12, color: "#94a3b8", margin: "4px 0" }}>
-                      {a.name}: {a.new_clients} atendimentos iniciados · {a.deliveries}{" "}
-                      encaminhamentos no período.
-                    </p>
-                  ))}
-              </section>
+                {!!stats?.agents?.some((a: any) => a.deleted) && (
+                  <section className="panel-card" style={{ marginTop: 22 }}>
+                    <h2 style={{ fontSize: 15, margin: "0 0 10px", color: "#f8fafc" }}>
+                      Histórico de atendentes excluídos
+                    </h2>
+                    {stats.agents
+                      .filter((a: any) => a.deleted)
+                      .map((a: any) => (
+                        <p key={a.id} style={{ fontSize: 12, color: "#94a3b8", margin: "4px 0" }}>
+                          {a.name}: {a.new_clients} clientes encaminhados · {a.identified_leads ?? 0} com WhatsApp no período.
+                        </p>
+                      ))}
+                  </section>
+                )}
+              </>
             )}
           </>
         )}
