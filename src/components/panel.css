@@ -1071,13 +1071,109 @@
   white-space: nowrap;
 }
 
-.lead-agents-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
-  gap: 10px;
-  padding: 16px 18px;
+.leads-channel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
   background: #0b1120;
   border-bottom: 1px solid #1e293b;
+}
+
+.leads-channel-slug {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.leads-channel-pending {
+  font-size: 11px;
+  color: #fbbf24;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lead-team-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #0b1120;
+  border-bottom: 1px solid #1e293b;
+}
+
+.lead-team-group {
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.lead-team-group.is-paused {
+  opacity: 0.78;
+}
+
+.lead-team-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  background: #111827;
+  border-bottom: 1px solid #1e293b;
+}
+
+.lead-team-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lead-team-group-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.lead-team-group-mode {
+  font-size: 11px;
+  font-weight: 600;
+  color: #a78bfa;
+}
+
+.lead-team-group-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lead-team-group-meta {
+  font-size: 12px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.lead-team-group-meta strong {
+  color: #f8fafc;
+}
+
+.lead-team-empty {
+  padding: 14px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.lead-agents-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  background: #0f172a;
 }
 
 .attendant-panel button.lead-agent-card {

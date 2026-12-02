@@ -1927,6 +1927,34 @@ async function handle({ request, env, params }) {
           activeWin.end,
         ),
       );
+      statements.push(
+        sql(
+          `SELECT
+             CASE
+               WHEN COALESCE(d.route_source, v.route_source) = 'direct' THEN '__direct__'
+               WHEN COALESCE(d.team_id, v.team_id) IS NOT NULL THEN COALESCE(d.team_id, v.team_id)
+               ELSE '__general__'
+             END AS channel_key,
+             d.agent_id,
+             a.name AS agent_name,
+             a.phone AS agent_phone,
+             a.active AS agent_active,
+             a.deleted AS agent_deleted,
+             a.team_id AS agent_team_id,
+             COUNT(d.id) AS deliveries,
+             COALESCE(SUM(d.first_delivery), 0) AS new_clients,
+             COALESCE(SUM(CASE WHEN d.first_delivery=1 AND COALESCE(NULLIF(d.client_phone,''), v.client_phone) IS NOT NULL THEN 1 ELSE 0 END), 0) AS identified_leads,
+             COALESCE(SUM(CASE WHEN d.first_delivery=1 AND d.copied_at IS NULL THEN 1 ELSE 0 END), 0) AS uncopied_leads
+           FROM deliveries d
+           JOIN agents a ON a.id=d.agent_id
+           LEFT JOIN visitors v ON v.id=d.visitor_id
+           WHERE d.created_at>=? AND d.created_at<?
+           GROUP BY channel_key, d.agent_id
+           ORDER BY a.position, a.id`,
+          activeWin.start,
+          activeWin.end,
+        ),
+      );
       const res = await db.batch(statements);
       const settingsRow = res[7].results[0] || { batch_size: 1, cursor_agent: null, used: 0 };
       const teamRows = res[8].results || [];
@@ -1934,6 +1962,13 @@ async function handle({ request, env, params }) {
       const customTotal = Number(res[10].results?.[0]?.custom_total ?? 0);
       const recentLeads = res[11].results || [];
       const leadsTotal = Number(res[12].results?.[0]?.leads_total ?? 0);
+      const channelAgentStats = (res[13]?.results || []).map((row) => ({
+        ...row,
+        deliveries: Number(row.deliveries || 0),
+        new_clients: Number(row.new_clients || 0),
+        identified_leads: Number(row.identified_leads || 0),
+        uncopied_leads: Number(row.uncopied_leads || 0),
+      }));
 
       const todayMap = new Map();
       for (const a of liveAgents) {
@@ -1983,6 +2018,7 @@ async function handle({ request, env, params }) {
           ),
           customTotal,
           agents: agentsWithToday,
+          channelAgentStats,
           leads: recentLeads,
           leadsTotal,
           queues: {

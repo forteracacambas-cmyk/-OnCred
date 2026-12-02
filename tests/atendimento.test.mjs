@@ -1488,11 +1488,66 @@ test("grava valor/parcela/perfil da simulação, marca como já copiado, filtra 
   assert.equal((await s.admin("leads?period=today&status=uncopied")).data.total, 2);
 });
 
+test("stats.channelAgentStats separa contadores por canal/equipe inclusive em equipes espelhadas", async (t) => {
+  const s = await setup(t);
 
+  const saveRes = await s.admin("save", "POST", {
+    batchSize: 1,
+    teams: [
+      { id: "temp-mirror", name: "Equipe Espelho", slug: "espelho", batch_size: 1, active: true, sync_mode: "general_reverse" },
+      { id: "temp-indep", name: "Equipe Propria", slug: "propria", batch_size: 1, active: true, sync_mode: "independent" },
+    ],
+    agents: [
+      { id: "temp-g1", name: "Ana", phone: "11999990001", position: 1, active: true, team_id: null },
+      { id: "temp-i1", name: "Bruno", phone: "11999990002", position: 2, active: true, team_id: "temp-indep" },
+    ],
+  });
+  assert.equal(saveRes.status, 200);
 
+  const ana = saveRes.data.agents.find((a) => a.name === "Ana");
+  const bruno = saveRes.data.agents.find((a) => a.name === "Bruno");
+  const mirrorTeam = saveRes.data.teams.find((x) => x.slug === "espelho");
+  const indepTeam = saveRes.data.teams.find((x) => x.slug === "propria");
 
+  const routeClient = async (body) => {
+    const c = await s.visitor();
+    const res = await s.call("route", {
+      method: "POST",
+      cookie: c,
+      body: { analytics: true, handoffId: crypto.randomUUID(), ...body },
+    });
+    assert.equal(res.status, 200);
+    return res.data;
+  };
 
+  // 1 cliente no Site Principal -> Ana
+  await routeClient({ clientName: "Cliente Geral", clientPhone: "11911111111" });
+  // 2 clientes na Equipe Espelho -> Ana (mesmo pool geral, equipe espelhada)
+  await routeClient({ team: "espelho", clientName: "Cliente Espelho 1", clientPhone: "11922221111" });
+  await routeClient({ team: "espelho", clientName: "Cliente Espelho 2", clientPhone: "11922222222" });
+  // 1 cliente na Equipe Propria -> Bruno
+  await routeClient({ team: "propria", clientName: "Cliente Propria", clientPhone: "11933331111" });
+  // 1 cliente via link direto (/atendimento1) -> Ana
+  await routeClient({ agent: "atendimento1", clientName: "Cliente Direto", clientPhone: "11944441111" });
 
+  const stats = (await s.admin("stats?period=today")).data;
+  const findChannelRow = (channelKey, agentId) =>
+    stats.channelAgentStats.find((r) => r.channel_key === channelKey && r.agent_id === agentId);
 
+  const anaGeneral = findChannelRow("__general__", ana.id);
+  const anaMirror = findChannelRow(mirrorTeam.id, ana.id);
+  const anaDirect = findChannelRow("__direct__", ana.id);
+  const brunoIndep = findChannelRow(indepTeam.id, bruno.id);
 
+  assert.equal(anaGeneral.new_clients, 1);
+  assert.equal(anaGeneral.uncopied_leads, 1);
+  assert.equal(anaMirror.new_clients, 2);
+  assert.equal(anaMirror.uncopied_leads, 2);
+  assert.equal(anaDirect.new_clients, 1);
+  assert.equal(brunoIndep.new_clients, 1);
 
+  // Filtro combinado agentId + teamId retorna apenas os clientes daquele canal+atendente
+  const anaMirrorLeads = (await s.admin(`leads?period=today&teamId=${mirrorTeam.id}&agentId=${ana.id}`)).data;
+  assert.equal(anaMirrorLeads.total, 2);
+  assert.ok(anaMirrorLeads.leads.every((l) => l.team_id === mirrorTeam.id && l.agent_id === ana.id));
+});

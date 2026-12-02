@@ -186,11 +186,12 @@ async function copyTextReliable(text: string): Promise<boolean> {
 
 function formatLeadsListForWhatsApp(
   rows: LeadRecord[],
-  opts?: { agentName?: string; periodLabel?: string },
+  opts?: { agentName?: string; teamLabel?: string; periodLabel?: string },
 ): string {
+  const headerTeam = opts?.teamLabel ? ` · ${opts.teamLabel}` : "";
   const headerTarget = opts?.agentName ? ` — ${opts.agentName}` : "";
   const headerPeriod = opts?.periodLabel ? ` (${opts.periodLabel})` : "";
-  const header = `*Lista de clientes encaminhados${headerTarget}${headerPeriod}*`;
+  const header = `*Lista de clientes encaminhados${headerTarget}${headerTeam}${headerPeriod}*`;
   const blocks = rows.map((lead, idx) => {
     const name = lead.client_name?.trim() || "Cliente sem cadastro prévio";
     const digits = String(lead.client_phone || "").replace(/\D/g, "");
@@ -1387,9 +1388,12 @@ export default function AttendantPanel() {
     setPeriod("custom");
   };
 
-  const openAgentLeads = (agentId: string) => {
+  const openAgentLeads = (agentId: string, channelKey?: string) => {
     setSelectedLeadIds([]);
     setLeadAgentFilter(agentId);
+    if (channelKey !== undefined) {
+      setLeadTeamFilter(channelKey);
+    }
     setMainTab("leads");
   };
 
@@ -1426,9 +1430,18 @@ export default function AttendantPanel() {
     const activeAgentName = leadAgentFilter
       ? stats?.agents?.find((x: any) => x.id === leadAgentFilter)?.name
       : undefined;
+    const activeTeamLabel =
+      leadTeamFilter === "__general__"
+        ? "Site Principal (/)"
+        : leadTeamFilter === "__direct__"
+        ? "Link direto (/atendimento)"
+        : leadTeamFilter
+        ? teams.find((t) => t.id === leadTeamFilter)?.name
+        : undefined;
 
     const text = formatLeadsListForWhatsApp(rowsToCopy, {
       agentName: activeAgentName,
+      teamLabel: activeTeamLabel,
       periodLabel: activePeriodLabel,
     });
 
@@ -1915,6 +1928,10 @@ export default function AttendantPanel() {
               <tbody>
                 {list.map((a, idx) => {
                   const counts = stats?.agents?.find((v: any) => v.id === a.id);
+                  const channelRow = (stats?.channelAgentStats || []).find(
+                    (c: any) => c.channel_key === scopeKey && c.agent_id === a.id,
+                  );
+                  const scopedCounts = channelRow || (isMirrored ? null : counts);
                   const todayTotal = counts?.today_deliveries ?? counts?.deliveries ?? 0;
                   const isReceivingNow = queueInfo?.receivingNow?.id === a.id;
                   const isNextUp = !isReceivingNow && queueInfo?.nextUp?.id === a.id;
@@ -2033,10 +2050,10 @@ export default function AttendantPanel() {
                         </td>
 
                         <td className="agent-counts-cell">
-                          <div className="agent-counts-today">Hoje: {todayTotal}</div>
+                          <div className="agent-counts-today">Hoje (fila): {todayTotal}</div>
                           <div className="agent-counts-period">
-                            {counts?.new_clients ?? 0} cliente{(counts?.new_clients ?? 0) === 1 ? "" : "s"} ·{" "}
-                            {counts?.identified_leads ?? 0} c/ zap
+                            {scopedCounts?.new_clients ?? 0} cliente{(scopedCounts?.new_clients ?? 0) === 1 ? "" : "s"} ·{" "}
+                            {scopedCounts?.identified_leads ?? 0} c/ zap
                           </div>
                         </td>
 
@@ -2056,9 +2073,9 @@ export default function AttendantPanel() {
                                 <button
                                   type="button"
                                   className="btn-sm"
-                                  onClick={() => openAgentLeads(a.id)}
+                                  onClick={() => openAgentLeads(a.id, scopeKey)}
                                 >
-                                  Ver clientes ({counts?.new_clients ?? 0})
+                                  Ver clientes ({scopedCounts?.new_clients ?? 0})
                                 </button>
                               )}
                             </div>
@@ -2068,9 +2085,9 @@ export default function AttendantPanel() {
                                 <button
                                   type="button"
                                   className="btn-sm"
-                                  onClick={() => openAgentLeads(a.id)}
+                                  onClick={() => openAgentLeads(a.id, scopeKey)}
                                 >
-                                  Clientes ({counts?.new_clients ?? 0})
+                                  Clientes ({scopedCounts?.new_clients ?? 0})
                                 </button>
                               )}
                               {teams.some((t) => !t.sync_mode || t.sync_mode === "independent") && (
@@ -2623,13 +2640,218 @@ export default function AttendantPanel() {
                   selectableLeads.every((l) => selectedSet.has(l.id));
                 const selectedCount = selectableLeads.filter((l) => selectedSet.has(l.id)).length;
 
+                type ChannelAgentCard = {
+                  id: string;
+                  name: string;
+                  phone: string;
+                  active: number;
+                  deleted: number;
+                  new_clients: number;
+                  uncopied_leads: number;
+                  identified_leads: number;
+                };
+                type ChannelGroup = {
+                  key: string;
+                  title: string;
+                  shortLabel: string;
+                  urlPath: string;
+                  modeNote: string;
+                  pausedTeam: boolean;
+                  totalClients: number;
+                  totalUncopied: number;
+                  totalIdentified: number;
+                  agents: ChannelAgentCard[];
+                };
+
+                const statsAgents: any[] = stats?.agents || [];
+                const channelRows: any[] = stats?.channelAgentStats || [];
+                const channelRowMap = new Map<string, any>();
+                for (const row of channelRows) {
+                  channelRowMap.set(`${row.channel_key}::${row.agent_id}`, row);
+                }
+
+                const buildAgentCardsForChannel = (
+                  channelKey: string,
+                  basePool: any[],
+                ): ChannelAgentCard[] => {
+                  const seenIds = new Set<string>();
+                  const result: ChannelAgentCard[] = [];
+                  for (const base of basePool) {
+                    if (seenIds.has(base.id)) continue;
+                    seenIds.add(base.id);
+                    const row = channelRowMap.get(`${channelKey}::${base.id}`);
+                    if (base.deleted && !row) continue;
+                    result.push({
+                      id: base.id,
+                      name: base.name,
+                      phone: base.phone,
+                      active: Number(base.active ?? 1),
+                      deleted: Number(base.deleted ?? 0),
+                      new_clients: Number(row?.new_clients ?? 0),
+                      uncopied_leads: Number(row?.uncopied_leads ?? 0),
+                      identified_leads: Number(row?.identified_leads ?? 0),
+                    });
+                  }
+                  for (const row of channelRows) {
+                    if (row.channel_key !== channelKey) continue;
+                    if (seenIds.has(row.agent_id)) continue;
+                    seenIds.add(row.agent_id);
+                    result.push({
+                      id: row.agent_id,
+                      name: row.agent_name || "Atendente",
+                      phone: row.agent_phone || "",
+                      active: Number(row.agent_active ?? 0),
+                      deleted: Number(row.agent_deleted ?? 0),
+                      new_clients: Number(row.new_clients ?? 0),
+                      uncopied_leads: Number(row.uncopied_leads ?? 0),
+                      identified_leads: Number(row.identified_leads ?? 0),
+                    });
+                  }
+                  return result;
+                };
+
+                const generalBasePool = statsAgents.filter((a) => !a.team_id);
+                const leadChannelGroups: ChannelGroup[] = [];
+
+                const generalCards = buildAgentCardsForChannel("__general__", generalBasePool);
+                leadChannelGroups.push({
+                  key: "__general__",
+                  title: "Site Principal",
+                  shortLabel: "Site Principal",
+                  urlPath: "/",
+                  modeNote: "",
+                  pausedTeam: false,
+                  totalClients: generalCards.reduce((acc, x) => acc + x.new_clients, 0),
+                  totalUncopied: generalCards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+                  totalIdentified: generalCards.reduce((acc, x) => acc + x.identified_leads, 0),
+                  agents: generalCards,
+                });
+
+                const activeTeamIds = new Set<string>();
+                for (const t of teams) {
+                  activeTeamIds.add(t.id);
+                  const sm = (t.sync_mode || "independent") as SyncMode;
+                  const isMirroredTeam = sm === "general_same" || sm === "general_reverse";
+                  const teamPool = isMirroredTeam
+                    ? sm === "general_reverse"
+                      ? [...generalBasePool].reverse()
+                      : generalBasePool
+                    : statsAgents.filter((a) => a.team_id === t.id);
+                  const cards = buildAgentCardsForChannel(t.id, teamPool);
+                  const modeNote =
+                    sm === "general_reverse"
+                      ? "Espelho invertido do Site Principal"
+                      : sm === "general_same"
+                      ? "Espelho do Site Principal"
+                      : "Lista própria";
+                  leadChannelGroups.push({
+                    key: t.id,
+                    title: t.name,
+                    shortLabel: t.name,
+                    urlPath: `/${t.slug}`,
+                    modeNote,
+                    pausedTeam: !t.active,
+                    totalClients: cards.reduce((acc, x) => acc + x.new_clients, 0),
+                    totalUncopied: cards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+                    totalIdentified: cards.reduce((acc, x) => acc + x.identified_leads, 0),
+                    agents: cards,
+                  });
+                }
+
+                // Links diretos (/atendimentoN)
+                const directCards = buildAgentCardsForChannel("__direct__", []).filter(
+                  (x) => x.new_clients > 0,
+                );
+                if (directCards.length > 0 || leadTeamFilter === "__direct__") {
+                  leadChannelGroups.push({
+                    key: "__direct__",
+                    title: "Links diretos",
+                    shortLabel: "Link direto",
+                    urlPath: "/atendimento",
+                    modeNote: "Acesso individual por posição",
+                    pausedTeam: false,
+                    totalClients: directCards.reduce((acc, x) => acc + x.new_clients, 0),
+                    totalUncopied: directCards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+                    totalIdentified: directCards.reduce((acc, x) => acc + x.identified_leads, 0),
+                    agents: directCards,
+                  });
+                }
+
+                // Eventuais equipes antigas removidas com histórico no período
+                const orphanTeamKeys = Array.from(
+                  new Set(
+                    channelRows
+                      .map((r) => r.channel_key)
+                      .filter(
+                        (k) =>
+                          k &&
+                          k !== "__general__" &&
+                          k !== "__direct__" &&
+                          !activeTeamIds.has(k),
+                      ),
+                  ),
+                );
+                for (const orphanKey of orphanTeamKeys) {
+                  const cards = buildAgentCardsForChannel(orphanKey, []);
+                  leadChannelGroups.push({
+                    key: orphanKey,
+                    title: "Equipe removida",
+                    shortLabel: "Equipe removida",
+                    urlPath: "",
+                    modeNote: "Histórico preservado",
+                    pausedTeam: true,
+                    totalClients: cards.reduce((acc, x) => acc + x.new_clients, 0),
+                    totalUncopied: cards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+                    totalIdentified: cards.reduce((acc, x) => acc + x.identified_leads, 0),
+                    agents: cards,
+                  });
+                }
+
+                const visibleChannelGroups = leadTeamFilter
+                  ? leadChannelGroups.filter((g) => g.key === leadTeamFilter)
+                  : leadChannelGroups;
+
+                const totalAllChannelsClients = leadChannelGroups.reduce(
+                  (acc, g) => acc + g.totalClients,
+                  0,
+                );
+                const totalAllChannelsUncopied = leadChannelGroups.reduce(
+                  (acc, g) => acc + g.totalUncopied,
+                  0,
+                );
+
+                const activeTeamGroup = leadTeamFilter
+                  ? leadChannelGroups.find((g) => g.key === leadTeamFilter) || null
+                  : null;
+                const activeAgentObj = leadAgentFilter
+                  ? (activeTeamGroup?.agents.find((x) => x.id === leadAgentFilter) ||
+                    statsAgents.find((x) => x.id === leadAgentFilter))
+                  : null;
+
+                const selectedAgentComposite = leadAgentFilter
+                  ? leadTeamFilter
+                    ? `${leadTeamFilter}::${leadAgentFilter}`
+                    : `__any__::${leadAgentFilter}`
+                  : "";
+
+                const selectChannelTab = (nextChannelKey: string) => {
+                  setSelectedLeadIds([]);
+                  setLeadTeamFilter(nextChannelKey);
+                  if (nextChannelKey && leadAgentFilter) {
+                    const targetGroup = leadChannelGroups.find((g) => g.key === nextChannelKey);
+                    if (targetGroup && !targetGroup.agents.some((ag) => ag.id === leadAgentFilter)) {
+                      setLeadAgentFilter("");
+                    }
+                  }
+                };
+
                 return (
                   <section className="leads-workspace" aria-label="Auditoria de clientes por atendente">
                     <div className="leads-section-head">
                       <div>
-                        <h2>Clientes encaminhados por atendente</h2>
+                        <h2>Clientes encaminhados por equipe e atendente</h2>
                         <p>
-                          Selecione o atendente e o período, marque os clientes desejados e copie a lista formatada para enviar direto no WhatsApp. Clientes já copiados ficam apagados e não são mais selecionados.
+                          Os números ficam separados por equipe/canal para não misturar atendimentos. Clique no atendente dentro da equipe desejada para filtrar e copiar a lista do WhatsApp.
                         </p>
                       </div>
                       <div className="leads-period-label">
@@ -2639,120 +2861,202 @@ export default function AttendantPanel() {
                       </div>
                     </div>
 
-                    {/* Cards separados por atendente */}
-                    <div className="lead-agents-grid">
+                    {/* Abas por Equipe / Canal dentro de Clientes por Atendente */}
+                    <div className="leads-channel-bar" role="tablist" aria-label="Filtrar clientes por equipe ou canal">
                       <button
                         type="button"
-                        className={`lead-agent-card ${leadAgentFilter === "" ? "is-selected" : ""}`}
-                        onClick={() => {
-                          setSelectedLeadIds([]);
-                          setLeadAgentFilter("");
-                        }}
+                        role="tab"
+                        aria-selected={leadTeamFilter === ""}
+                        className={`team-tab-btn ${leadTeamFilter === "" ? "is-active" : ""}`}
+                        onClick={() => selectChannelTab("")}
                       >
-                        <div className="lead-agent-card-top">
-                          <span className="lead-agent-card-name">Todos os atendentes</span>
-                          <span className="lead-agent-card-scope">Visão geral</span>
-                        </div>
-                        <div className="lead-agent-card-num">
-                          {stats?.leadsTotal ?? leadsTotalCount}
-                        </div>
-                        <div className="lead-agent-card-meta">
-                          <span>
-                            {(stats?.agents || []).reduce(
-                              (acc: number, x: any) => acc + Number(x.uncopied_leads ?? 0),
-                              0,
-                            )}{" "}
-                            p/ copiar
+                        <span>Todos os canais</span>
+                        <span className="team-tab-count">
+                          {totalAllChannelsClients || (stats?.leadsTotal ?? leadsTotalCount)}
+                        </span>
+                        {totalAllChannelsUncopied > 0 && (
+                          <span className="leads-channel-pending">
+                            · {totalAllChannelsUncopied} p/ copiar
                           </span>
-                          <span>
-                            {(stats?.agents || []).reduce(
-                              (acc: number, x: any) => acc + Number(x.identified_leads || 0),
-                              0,
-                            )}{" "}
-                            c/ WhatsApp
-                          </span>
-                        </div>
+                        )}
                       </button>
 
-                      {(stats?.agents || [])
-                        .filter((a: any) => !a.deleted || Number(a.new_clients || 0) > 0)
-                        .map((a: any) => {
-                          const teamObj = a.team_id ? teams.find((t) => t.id === a.team_id) : null;
-                          const scopeLabel = teamObj
-                            ? `${teamObj.name} (/${teamObj.slug})`
-                            : "Site Principal (/)";
-                          const isSelected = leadAgentFilter === a.id;
-                          return (
-                            <button
-                              type="button"
-                              key={a.id}
-                              className={`lead-agent-card ${isSelected ? "is-selected" : ""} ${!a.active || a.deleted ? "is-muted" : ""}`}
-                              onClick={() => {
-                                setSelectedLeadIds([]);
-                                setLeadAgentFilter(isSelected ? "" : a.id);
-                              }}
-                            >
-                              <div className="lead-agent-card-top">
-                                <span className="lead-agent-card-name">{a.name}</span>
-                                <span
-                                  className={`lead-agent-card-status ${a.deleted ? "deleted" : a.active ? "active" : "paused"}`}
-                                >
-                                  {a.deleted ? "Excluído" : a.active ? "Ativo" : "Pausado"}
-                                </span>
-                              </div>
-                              <div className="lead-agent-card-phone">
-                                {formatDisplayPhone(a.phone)} · {scopeLabel}
-                              </div>
-                              <div className="lead-agent-card-bottom">
-                                <div className="lead-agent-card-num">{Number(a.new_clients || 0)}</div>
-                                <div className="lead-agent-card-meta">
-                                  <span>{Number(a.uncopied_leads ?? 0)} p/ copiar</span>
-                                  <span>Hoje: {Number(a.today_deliveries || 0)}</span>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
+                      {leadChannelGroups.map((grp) => (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={leadTeamFilter === grp.key}
+                          key={grp.key}
+                          className={`team-tab-btn ${leadTeamFilter === grp.key ? "is-active" : ""}`}
+                          onClick={() => selectChannelTab(grp.key)}
+                        >
+                          <span>{grp.title}</span>
+                          {grp.urlPath && <span className="leads-channel-slug">{grp.urlPath}</span>}
+                          <span className="team-tab-count">{grp.totalClients}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Seções separadas por Equipe / Canal */}
+                    <div className="lead-team-sections">
+                      {visibleChannelGroups.map((grp) => (
+                        <div
+                          key={grp.key}
+                          className={`lead-team-group ${grp.pausedTeam ? "is-paused" : ""}`}
+                        >
+                          <div className="lead-team-group-head">
+                            <div className="lead-team-group-title">
+                              <h3>{grp.title}</h3>
+                              {grp.urlPath && (
+                                <code className="team-url-code">{grp.urlPath}</code>
+                              )}
+                              {grp.modeNote && (
+                                <span className="lead-team-group-mode">{grp.modeNote}</span>
+                              )}
+                              {grp.pausedTeam && (
+                                <span className="team-status-text paused">Pausada</span>
+                              )}
+                            </div>
+
+                            <div className="lead-team-group-right">
+                              <span className="lead-team-group-meta">
+                                <strong>{grp.totalClients}</strong> cliente{grp.totalClients === 1 ? "" : "s"} ·{" "}
+                                {grp.totalUncopied} p/ copiar · {grp.totalIdentified} c/ WhatsApp
+                              </span>
+                              <button
+                                type="button"
+                                className={`btn-sm ${leadTeamFilter === grp.key && !leadAgentFilter ? "primary" : ""}`}
+                                onClick={() => {
+                                  setSelectedLeadIds([]);
+                                  if (leadTeamFilter === grp.key && !leadAgentFilter) {
+                                    setLeadTeamFilter("");
+                                  } else {
+                                    setLeadTeamFilter(grp.key);
+                                    setLeadAgentFilter("");
+                                  }
+                                }}
+                              >
+                                {leadTeamFilter === grp.key && !leadAgentFilter
+                                  ? "Canal selecionado ✓"
+                                  : `Ver todos (${grp.totalClients})`}
+                              </button>
+                            </div>
+                          </div>
+
+                          {grp.agents.length === 0 ? (
+                            <div className="lead-team-empty">
+                              Nenhum atendente cadastrado nesta equipe para o período selecionado.
+                            </div>
+                          ) : (
+                            <div className="lead-agents-grid">
+                              {grp.agents.map((ag) => {
+                                const isSelected =
+                                  leadAgentFilter === ag.id && leadTeamFilter === grp.key;
+                                return (
+                                  <button
+                                    type="button"
+                                    key={`${grp.key}-${ag.id}`}
+                                    className={`lead-agent-card ${isSelected ? "is-selected" : ""} ${!ag.active || ag.deleted ? "is-muted" : ""}`}
+                                    onClick={() => {
+                                      setSelectedLeadIds([]);
+                                      if (isSelected) {
+                                        setLeadAgentFilter("");
+                                      } else {
+                                        setLeadTeamFilter(grp.key);
+                                        setLeadAgentFilter(ag.id);
+                                      }
+                                    }}
+                                  >
+                                    <div className="lead-agent-card-top">
+                                      <span className="lead-agent-card-name">{ag.name}</span>
+                                      <span
+                                        className={`lead-agent-card-status ${ag.deleted ? "deleted" : ag.active ? "active" : "paused"}`}
+                                      >
+                                        {ag.deleted ? "Excluído" : ag.active ? "Ativo" : "Pausado"}
+                                      </span>
+                                    </div>
+                                    <div className="lead-agent-card-phone">
+                                      {formatDisplayPhone(ag.phone)}
+                                    </div>
+                                    <div className="lead-agent-card-bottom">
+                                      <div className="lead-agent-card-num">{ag.new_clients}</div>
+                                      <div className="lead-agent-card-meta">
+                                        <span>{ag.uncopied_leads} p/ copiar</span>
+                                        <span>{ag.identified_leads} c/ WhatsApp</span>
+                                      </div>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
 
                     {/* Filtros + Status + Busca + Exportar CSV */}
                     <div className="leads-toolbar">
                       <label className="leads-filter-field">
-                        Atendente
+                        Canal / Equipe
                         <select
-                          value={leadAgentFilter}
-                          onChange={(e) => {
-                            setSelectedLeadIds([]);
-                            setLeadAgentFilter(e.target.value);
-                          }}
+                          value={leadTeamFilter}
+                          onChange={(e) => selectChannelTab(e.target.value)}
                         >
-                          <option value="">Todos os atendentes</option>
-                          {(stats?.agents || [])
-                            .filter((a: any) => !a.deleted || Number(a.new_clients || 0) > 0)
-                            .map((a: any) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name} ({Number(a.new_clients || 0)})
-                              </option>
-                            ))}
+                          <option value="">Todas as origens</option>
+                          {leadChannelGroups.map((grp) => (
+                            <option key={grp.key} value={grp.key}>
+                              {grp.title}
+                              {grp.urlPath ? ` (${grp.urlPath})` : ""} — {grp.totalClients}
+                            </option>
+                          ))}
                         </select>
                       </label>
 
                       <label className="leads-filter-field">
-                        Canal / Equipe
+                        Atendente
                         <select
-                          value={leadTeamFilter}
+                          value={selectedAgentComposite}
                           onChange={(e) => {
                             setSelectedLeadIds([]);
-                            setLeadTeamFilter(e.target.value);
+                            const raw = e.target.value;
+                            if (!raw) {
+                              setLeadAgentFilter("");
+                              return;
+                            }
+                            const sepIdx = raw.indexOf("::");
+                            if (sepIdx !== -1) {
+                              const chKey = raw.slice(0, sepIdx);
+                              const agId = raw.slice(sepIdx + 2);
+                              if (chKey !== "__any__") {
+                                setLeadTeamFilter(chKey);
+                              }
+                              setLeadAgentFilter(agId);
+                            } else {
+                              setLeadAgentFilter(raw);
+                            }
                           }}
                         >
-                          <option value="">Todas as origens</option>
-                          <option value="__general__">Site Principal (/)</option>
-                          <option value="__direct__">Link direto (/atendimento)</option>
-                          {teams.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} (/{t.slug})
+                          <option value="">
+                            {activeTeamGroup
+                              ? `Todos de ${activeTeamGroup.shortLabel}`
+                              : "Todos os atendentes"}
+                          </option>
+                          {leadAgentFilter && !leadTeamFilter && (
+                            <option value={`__any__::${leadAgentFilter}`}>
+                              {activeAgentObj?.name || "Selecionado"} (todos os canais)
                             </option>
+                          )}
+                          {visibleChannelGroups.map((grp) => (
+                            <optgroup
+                              key={grp.key}
+                              label={`${grp.title}${grp.urlPath ? ` (${grp.urlPath})` : ""}`}
+                            >
+                              {grp.agents.map((ag) => (
+                                <option key={`${grp.key}-${ag.id}`} value={`${grp.key}::${ag.id}`}>
+                                  {ag.name} ({ag.new_clients} · {ag.uncopied_leads} p/ copiar)
+                                </option>
+                              ))}
+                            </optgroup>
                           ))}
                         </select>
                       </label>
@@ -2860,21 +3164,29 @@ export default function AttendantPanel() {
                           ? "Carregando registros…"
                           : `Mostrando ${leadsList.length} de ${leadsTotalCount} cliente${leadsTotalCount === 1 ? "" : "s"} encaminhado${leadsTotalCount === 1 ? "" : "s"}`}
                       </span>
-                      {leadAgentFilter && (
+                      {(activeTeamGroup || leadAgentFilter) && (
                         <span className="leads-active-agent-note">
-                          Atendente filtrado:{" "}
-                          <strong>
-                            {stats?.agents?.find((x: any) => x.id === leadAgentFilter)?.name || "Selecionado"}
-                          </strong>{" "}
+                          Filtro ativo:{" "}
+                          {activeTeamGroup && (
+                            <strong>
+                              {activeTeamGroup.title}
+                              {activeTeamGroup.urlPath ? ` (${activeTeamGroup.urlPath})` : ""}
+                            </strong>
+                          )}
+                          {activeTeamGroup && leadAgentFilter && " · "}
+                          {leadAgentFilter && (
+                            <strong>{activeAgentObj?.name || "Atendente"}</strong>
+                          )}{" "}
                           <button
                             type="button"
                             className="btn-sm ghost"
                             onClick={() => {
                               setSelectedLeadIds([]);
                               setLeadAgentFilter("");
+                              setLeadTeamFilter("");
                             }}
                           >
-                            Mostrar todos
+                            Mostrar tudo
                           </button>
                         </span>
                       )}

@@ -1131,6 +1131,35 @@ function devApiPlugin() {
               scope,
             );
           }
+          const channelMap = new Map<string, any>();
+          for (const l of periodLeads) {
+            const channelKey = l.route_source === 'direct' ? '__direct__' : (l.team_id || '__general__');
+            const key = `${channelKey}::${l.agent_id}`;
+            const ag = state.devAgents.find((a: any) => a.id === l.agent_id);
+            let entry = channelMap.get(key);
+            if (!entry) {
+              entry = {
+                channel_key: channelKey,
+                agent_id: l.agent_id,
+                agent_name: ag?.name || l.agent_name || 'Atendente',
+                agent_phone: ag?.phone || l.agent_phone || '',
+                agent_active: ag ? (ag.active ? 1 : 0) : 1,
+                agent_deleted: ag ? (ag.deleted ? 1 : 0) : (l.agent_deleted ? 1 : 0),
+                agent_team_id: ag?.team_id || null,
+                deliveries: 0,
+                new_clients: 0,
+                identified_leads: 0,
+                uncopied_leads: 0,
+              };
+              channelMap.set(key, entry);
+            }
+            entry.deliveries += 1;
+            entry.new_clients += 1;
+            if (l.client_phone) entry.identified_leads += 1;
+            if (!l.copied_at) entry.uncopied_leads += 1;
+          }
+          const channelAgentStats = Array.from(channelMap.values());
+
           res.end(JSON.stringify({
             totals: {
               today: totalToday,
@@ -1164,6 +1193,7 @@ function devApiPlugin() {
                 today_deliveries: todayCnt,
               };
             }),
+            channelAgentStats,
             leads: periodLeads.slice(0, 500),
             leadsTotal: periodLeads.length,
             queues: { general: generalQueue, teams: teamQueues },
