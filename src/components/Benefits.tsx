@@ -4,33 +4,33 @@ import { Smartphone, CheckCircle2, Globe, UserCheck, ShieldCheck, Zap } from 'lu
 export const Benefits: React.FC = () => {
   const benefits = [
     {
-      title: 'Atendimento 100% digital',
-      description: 'Inicie e acompanhe sua solicitação pelo celular ou computador, de onde você estiver com total praticidade.',
+      title: 'Atendimento inicial digital',
+      description: 'Inicie sua simulação pelo celular ou computador e continue o atendimento pelo WhatsApp se decidir enviar os dados.',
       icon: Smartphone,
     },
     {
       title: 'Sem taxas antecipadas',
-      description: 'Nunca cobramos nenhum valor prévio para análise ou liberação. Cobrança antecipada é crime.',
+      description: 'Não há cobrança de depósito ou tarifa prévia para simular ou solicitar análise. Cobrança antecipada é crime.',
       icon: ShieldCheck,
     },
     {
-      title: 'Triagem direta no WhatsApp',
-      description: 'Encaminhamento dos parâmetros calculados para um atendente cadastrado neste canal mediante sua confirmação.',
+      title: 'Triagem via WhatsApp',
+      description: 'Os parâmetros calculados são preenchidos para um atendente cadastrado neste canal e enviados somente com sua confirmação no WhatsApp.',
       icon: Zap,
     },
     {
       title: 'Análise individualizada',
-      description: 'As condições finais (taxa, CET, tributos e prazos) são definidas pela instituição responsável conforme análise cadastral.',
+      description: 'As condições finais (taxa efetiva, CET, tributos, encargos e prazos) são definidas pela instituição financiadora responsável conforme análise cadastral.',
       icon: UserCheck,
     },
     {
-      title: 'Sem filas de agências',
-      description: 'Inicie a simulação e o contato inicial de forma digital antes da etapa de análise documental.',
+      title: 'Simulação sem compromisso',
+      description: 'Calcule quantas vezes precisar antes de optar pelo envio para análise documental.',
       icon: Globe,
     },
     {
       title: 'Privacidade e cuidado com dados',
-      description: 'Não solicitamos senhas bancárias, dados de cartão ou pagamentos prévios nesta página. Consulte a Política de Privacidade.',
+      description: 'Não solicitamos CPF, senhas bancárias, dados de cartão ou pagamentos prévios nesta página. Consulte a Política de Privacidade.',
       icon: CheckCircle2,
     },
   ];
@@ -66,7 +66,7 @@ export const Benefits: React.FC = () => {
                   <h3 className="text-base font-bold text-white mb-2">
                     {benefit.title}
                   </h3>
-                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                     {benefit.description}
                   </p>
                 </div>

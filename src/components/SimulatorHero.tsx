@@ -85,11 +85,11 @@ export const SimulatorHero: React.FC<SimulatorHeroProps> = ({ fixedAgent, fixedT
 
           {/* Headline com tipografia balanceada */}
           <h1 className="text-2xl sm:text-4xl md:text-5xl font-extrabold tracking-tight text-white mb-4 sm:mb-6 leading-tight" style={{ textWrap: 'balance' }}>
-            Simulação de crédito <span className="text-emerald-400 underline decoration-emerald-500/30 underline-offset-8">online</span>
+            Simule um <span className="text-emerald-400 underline decoration-emerald-500/30 underline-offset-8">empréstimo pessoal</span>
           </h1>
 
-          <p className="text-xs sm:text-base text-slate-300 leading-relaxed max-w-xl mx-auto mb-6 sm:mb-8">
-            Simule valores e prazos de referência em poucos passos e encaminhe seu interesse para atendimento humano pelo WhatsApp.
+          <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl mx-auto mb-6 sm:mb-8">
+            Calcule parcelas estimadas em poucos passos (Pessoa Física ou Pessoa Jurídica) e, se desejar, encaminhe sua solicitação para atendimento via WhatsApp.
           </p>
 
           {/* BOTÃO PRINCIPAL DE INICIAR SIMULAÇÃO ISOLADA */}
@@ -102,9 +102,17 @@ export const SimulatorHero: React.FC<SimulatorHeroProps> = ({ fixedAgent, fixedT
               <span>Iniciar Simulação Gratuita</span>
               <ArrowRight className="w-4 h-4 sm:w-5 sm:h-5 shrink-0 group-hover:translate-x-1 transition-transform" />
             </a>
-            <p className="text-[11px] sm:text-xs text-slate-300 leading-relaxed max-w-xl mx-auto">
-              Simulação gratuita e ilustrativa. Para maiores de 18 anos. Crédito sujeito à análise e aprovação. Consulte taxas, CET, prazos e demais condições antes de contratar.
+            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-xl mx-auto">
+              Simulação gratuita e ilustrativa. Para maiores de 18 anos. Crédito sujeito à análise e aprovação. Consulte taxas, prazos e o Custo Efetivo Total (CET) antes de contratar.
             </p>
+            <div className="w-full max-w-xl mx-auto mt-1 rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3.5 sm:px-5 sm:py-4 text-left shadow-sm">
+              <h2 className="text-xs sm:text-sm font-bold text-emerald-400 uppercase tracking-wide mb-1.5">
+                O que você pode fazer neste site
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                Simular um empréstimo pessoal e consultar estimativas de parcelas e prazos. Se quiser, você pode encaminhar sua simulação para atendimento pelo WhatsApp. Eventual contratação depende de proposta individual com identificação da instituição financiadora antes de contratar.
+              </p>
+            </div>
           </div>
 
           {/* Informações em destaque */}

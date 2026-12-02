@@ -7,21 +7,24 @@ export const HowItWorks: React.FC = () => {
       number: '01',
       title: 'Simule perfil e valor',
       description:
-        'Escolha entre Pessoa Física ou Jurídica e ajuste o montante e prazo ideais para o seu momento financeiro.',
+        'Escolha entre Pessoa Física ou Jurídica e ajuste o montante e prazo ilustrativos para estimar as parcelas.',
+      footerTag: 'Simulação ilustrativa',
       icon: SlidersHorizontal,
     },
     {
       number: '02',
       title: 'Conecte-se pelo WhatsApp',
       description:
-        'Ao confirmar no WhatsApp, sua simulação é encaminhada para um atendente cadastrado neste canal para triagem inicial.',
+        'Ao avançar, o WhatsApp abre com sua simulação para um atendente cadastrado neste canal. A mensagem só é enviada se você confirmar no aplicativo.',
+      footerTag: 'Envio sob sua confirmação',
       icon: Send,
     },
     {
       number: '03',
       title: 'Análise e proposta individual',
       description:
-        'A instituição financeira responsável realiza a análise de crédito e apresenta a proposta individual com taxas, CET, tributos e prazos antes de qualquer contratação.',
+        'A instituição financiadora responsável realiza a análise de crédito e apresenta a proposta individual com taxas, CET, tributos e prazos antes de qualquer contratação.',
+      footerTag: 'Proposta com CET antes de contratar',
       icon: FileCheck,
     },
   ];
@@ -62,13 +65,13 @@ export const HowItWorks: React.FC = () => {
                   <h3 className="text-base sm:text-lg font-bold text-white mb-2 leading-snug">
                     {step.title}
                   </h3>
-                  <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                     {step.description}
                   </p>
                 </div>
 
-                <div className="mt-6 pt-4 border-t border-slate-900 text-[11px] text-emerald-400/80 font-medium font-mono">
-                  Etapa 100% digital
+                <div className="mt-6 pt-4 border-t border-slate-900 text-xs text-emerald-400/90 font-medium font-mono">
+                  {step.footerTag}
                 </div>
               </div>
             );

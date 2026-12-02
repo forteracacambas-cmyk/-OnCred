@@ -4,27 +4,27 @@ import { ChevronDown, HelpCircle } from 'lucide-react';
 const items = [
   [
     'A simulação garante aprovação automática?',
-    'Não. A simulação realizada no site é gratuita e ilustrativa, calculada apenas com a taxa ilustrativa da simulação (sem IOF, tarifas, seguros ou CET). As condições efetivas, prazos e eventual aprovação dependem de análise cadastral e de crédito realizada pela instituição financeira responsável.',
+    'Não. A simulação realizada no site é gratuita e ilustrativa, calculada apenas com a taxa ilustrativa da simulação (sem IOF, tarifas, seguros ou CET). Eventual contratação depende de análise cadastral e de proposta individual com identificação da instituição financiadora antes de contratar.',
   ],
   [
     'Cobram algum valor ou taxa antecipada para liberar empréstimo?',
-    'NUNCA, sob hipótese alguma! A cobrança antecipada para liberação de empréstimo é crime (Art. 171 do Código Penal). A ZM SCD e as instituições parceiras nunca solicitam adiantamentos, seguros-fiança ou depósitos para aprovação de crédito.',
+    'Não, sob hipótese alguma. Não solicitamos adiantamentos, seguros-fiança ou depósitos para análise ou liberação de crédito. Cobrança antecipada é crime (Art. 171 do Código Penal).',
   ],
   [
-    'Quem recebe minha solicitação após clicar em Solicitar Análise?',
-    'Ao continuar, os dados da sua simulação são preparados no aplicativo WhatsApp para envio a um atendente cadastrado neste canal para iniciar o atendimento. A mensagem só é enviada se você confirmar o envio no aplicativo.',
+    'Quem recebe minha solicitação após continuar para o WhatsApp?',
+    'Ao avançar, o aplicativo WhatsApp é aberto com os dados preenchidos para um atendente cadastrado neste canal da ZM SOCIEDADE DE CREDITO DIRETO SA (CNPJ 49.947.715/0001-45). A mensagem só é enviada se você confirmar o envio no aplicativo.',
   ],
   [
     'Por que as parcelas e os prazos mudam conforme o valor?',
-    'Os prazos exibidos são parâmetros da simulação ajustados ao valor escolhido para evitar prestações incompatíveis na calculadora. Eles não representam promessa de disponibilidade; os prazos definitivos constam na proposta individual após análise.',
+    'Os prazos exibidos são parâmetros ilustrativos da calculadora ajustados ao valor escolhido para evitar prestações incompatíveis na simulação. Não representam oferta comercial nem promessa de disponibilidade; os prazos definitivos constam na proposta individual após análise.',
   ],
   [
     'A taxa de 1,35% ao mês é uma oferta definitiva ou taxa mínima?',
-    'Não. A taxa de 1,35% a.m. (equivalente efetiva anual de 17,46% a.a., não nominal nem CET) é apenas uma taxa ilustrativa da simulação e não representa promessa de taxa mínima nem oferta aprovada. A taxa efetiva, o CET, o IOF e eventuais tarifas são informados na proposta individual.',
+    'Não. A taxa de 1,35% a.m. (equivalente efetiva anual de 17,46% a.a., não nominal e separada do CET) é apenas um parâmetro ilustrativo da simulação e não representa promessa de taxa mínima nem oferta aprovada. A taxa efetiva, o CET, o IOF, eventuais encargos e o total a pagar são informados na proposta individual.',
   ],
   [
     'Preciso informar CPF, senha bancária ou dados de cartão neste site?',
-    'Não. O formulário do simulador utiliza exclusivamente o perfil (PF/PJ), o valor e o prazo pretendido. Nunca solicitamos senhas, dados de cartão ou códigos de segurança pelo site.',
+    'Não. O formulário solicita apenas perfil (PF/PJ), valor, prazo e, antes de abrir o WhatsApp, seu nome e número de WhatsApp com DDD (+55) para organizar o atendimento. Nunca solicitamos CPF, senhas bancárias, dados de cartão ou códigos de segurança pelo site.',
   ],
 ];
 

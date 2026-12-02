@@ -74,7 +74,7 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
 
   useEffect(() => {
     initVisitor().catch(() => {});
-    document.title = "Simulação de Crédito Online | ZM SCD";
+    document.title = "Simule um empréstimo pessoal | ZM SCD";
     try {
       if (!fixedAgent && !fixedTeam) {
         sessionStorage.removeItem("oncred_fixed_agent");
@@ -470,7 +470,7 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
             <div className="space-y-4 animate-in fade-in zoom-in-95 duration-200">
               <div className="text-center mb-3">
                 <span className="text-xs font-semibold text-emerald-400 uppercase tracking-wider">
-                  {profile === 'PF' ? 'Crédito Pessoa Física' : 'Crédito Pessoa Jurídica'}
+                  {profile === 'PF' ? 'Simulação — Pessoa Física' : 'Simulação — Pessoa Jurídica'}
                 </span>
                 <h1 className="text-lg sm:text-2xl font-extrabold text-white mt-0.5 tracking-tight">
                   De quanto você precisa?
@@ -587,8 +587,8 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
                   {formatCurrencyExactBRL(estimatedPayment)}
                   <span className="text-xs sm:text-sm text-slate-400 font-normal ml-1">/mês</span>
                 </div>
-                <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
-                  Cálculo ilustrativo pela Tabela Price apenas com juros da simulação ({effectiveAnnualRate}% a.a. efetiva equivalente, não nominal nem CET). Não inclui IOF, tarifas ou seguros. Prazo da simulação, sem promessa de disponibilidade; crédito sujeito à análise e proposta individual com CET.
+                <p className="text-xs text-slate-300 mt-2 leading-relaxed">
+                  Cálculo ilustrativo pela Tabela Price apenas com juros da simulação ({effectiveAnnualRate}% a.a. efetiva equivalente, não nominal e separada do CET). Não inclui IOF, tarifas cadastrais/operacionais ou seguros. Prazo da simulação, sem promessa de disponibilidade; crédito sujeito à análise e proposta individual com CET.
                 </p>
               </div>
 
@@ -691,6 +691,10 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
                   <span className="text-slate-400">Taxa Ilustrativa (não é CET):</span>
                   <span className="font-bold text-emerald-400">{illustrativeMonthlyRate}% a.m. ({effectiveAnnualRate}% a.a. ef.)</span>
                 </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-slate-400">Soma estimada das parcelas (sem encargos):</span>
+                  <span className="font-semibold text-slate-200">{formatCurrencyExactBRL(estimatedPayment * term)}</span>
+                </div>
                 <div className="flex items-center justify-between pt-2.5">
                   <span className="text-slate-300 font-semibold">Parcela Mensal Estimada (Price):</span>
                   <span className="font-black text-emerald-400 text-lg sm:text-xl">
@@ -746,14 +750,14 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
               </div>
 
               {/* Mensagem de Transparência e Papéis */}
-              <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px] text-slate-300 leading-relaxed flex items-start gap-2">
+              <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 text-xs text-slate-200 leading-relaxed flex items-start gap-2.5">
                 <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <div className="space-y-1.5">
                   <p>
-                    <strong>Simulação gratuita e ilustrativa (18+).</strong> Cálculo pela Tabela Price sem IOF, tarifas, seguros ou CET; não garante taxa mínima, prazo ou aprovação.
+                    <strong>Simulação gratuita e ilustrativa (18+).</strong> Cálculo pela Tabela Price apenas com juros do exemplo, sem IOF, tarifas, seguros ou CET; não garante taxa mínima, prazo ou aprovação.
                   </p>
-                  <p className="text-slate-400">
-                    Página em <span className="font-mono">{INSTITUTIONAL_DATA.domain}</span> operada sob responsabilidade de <strong className="text-slate-200">{INSTITUTIONAL_DATA.legalName}</strong> (CNPJ {INSTITUTIONAL_DATA.cnpj}). Ao continuar, o WhatsApp abrirá com esta simulação para um atendente cadastrado neste canal recebê-la se você confirmar o envio. A análise e a eventual concessão do crédito são feitas pela instituição financeira responsável após proposta individual com CET, sem cobrança antecipada.
+                  <p className="text-slate-300">
+                    Página em <span className="font-mono">{INSTITUTIONAL_DATA.domain}</span> operada por <strong className="text-white">{INSTITUTIONAL_DATA.legalName}</strong> (CNPJ {INSTITUTIONAL_DATA.cnpj}). Ao continuar, conectaremos você ao aplicativo WhatsApp para envio desta simulação a um atendente cadastrado neste canal — <strong>a mensagem só será enviada se você confirmar o envio no aplicativo</strong>. A análise cadastral, a proposta individual (com CET, agente financiador, prazos e total a pagar) e a eventual concessão cabem à instituição financiadora responsável, sem cobrança antecipada.
                   </p>
                 </div>
               </div>
@@ -833,8 +837,23 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
                     </>
                   )}
                 </button>
-                <p className="text-center text-[10px] text-slate-400 leading-relaxed">
-                  Ao continuar, você será direcionado ao aplicativo WhatsApp para enviar os dados a um atendente cadastrado neste canal ({INSTITUTIONAL_DATA.legalName}). A mensagem só é enviada se você confirmar no aplicativo; crédito sujeito à análise e proposta individual com CET.
+                <p className="text-center text-xs sm:text-sm text-slate-200 leading-relaxed pt-1">
+                  Ao continuar, você seguirá para a tela de conexão, onde seu nome, número de WhatsApp e dados da simulação serão registrados para organizar seu atendimento e exibir o atendente designado ({INSTITUTIONAL_DATA.legalName}). Em seguida, o WhatsApp abrirá com a mensagem preenchida. Ela só será enviada quando você confirmar no aplicativo. Leia a{' '}
+                  <a
+                    href="/politica-de-privacidade.html"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        setIsPrivacyOpen(true);
+                      }
+                    }}
+                    className="text-emerald-400 underline hover:text-emerald-300 font-medium"
+                  >
+                    Política de Privacidade
+                  </a>
+                  .
                 </p>
               </div>
 
@@ -843,7 +862,7 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
                 <button
                   type="button"
                   onClick={() => goToStep(3)}
-                  className="text-xs text-slate-400 hover:text-white underline"
+                  className="text-xs text-slate-300 hover:text-white underline"
                 >
                   Alterar prazo ou valor da simulação
                 </button>
@@ -854,12 +873,12 @@ export default function SimulationFunnelPage({ fixedAgent, fixedTeam }: Simulati
       </main>
 
       {/* Footer Minimalista Institucional na Página Isolada */}
-      <footer className="border-t border-slate-900 bg-slate-950/80 px-4 py-4 text-center text-[11px] text-slate-400 space-y-1">
+      <footer className="border-t border-slate-900 bg-slate-950/80 px-4 py-4 text-center text-xs text-slate-400 space-y-1">
         <p>
           <strong className="text-slate-300">{INSTITUTIONAL_DATA.legalName}</strong> • CNPJ: {INSTITUTIONAL_DATA.cnpj}
         </p>
-        <p className="text-[10px]">
-          Instituição financeira autorizada e regulada pelo Banco Central do Brasil.
+        <p className="text-[11px] text-slate-400">
+          Página em {INSTITUTIONAL_DATA.domain} • Telefone: {INSTITUTIONAL_DATA.phone} • {INSTITUTIONAL_DATA.email} • Simulação gratuita e ilustrativa (18+).
         </p>
         <div className="flex items-center justify-center gap-4 text-[10px] pt-1">
           <button

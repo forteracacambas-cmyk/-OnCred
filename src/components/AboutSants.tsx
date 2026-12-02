@@ -36,16 +36,16 @@ export function AboutSants() {
                   <MapPin className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <span>{company.address}</span>
                 </div>
-                <div className="flex items-center gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Sociedade de Crédito Direto autorizada e regulamentada pelo Banco Central do Brasil</span>
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>Operação da página e triagem inicial pelo canal cadastrado em {company.domain}. Análise cadastral, CET e concessão são formalizados pela instituição financiadora responsável na proposta individual.</span>
                 </div>
               </div>
             </div>
 
             <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 font-mono">
               <span>Sede: {company.city}</span>
-              <span className="text-emerald-400">Ativa</span>
+              <span className="text-emerald-400">CNPJ {company.cnpj}</span>
             </div>
           </div>
 
@@ -53,8 +53,8 @@ export function AboutSants() {
           <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 sm:p-7 shadow-lg flex flex-col justify-between">
             <div>
               <h3 className="font-bold text-white text-base mb-4">Canais de Contato</h3>
-              <p className="text-xs text-slate-400 mb-6 leading-relaxed">
-                Canais informados pela {company.legalName} para atendimento e esclarecimentos, sem cobrança de taxas prévias:
+              <p className="text-xs text-slate-300 mb-6 leading-relaxed">
+                Canais cadastrados nesta página ({company.legalName}) para dúvidas sobre o atendimento e privacidade, sem cobrança de taxas prévias:
               </p>
 
               <div className="space-y-3 text-xs">
@@ -64,7 +64,7 @@ export function AboutSants() {
                 >
                   <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
                   <div>
-                    <span className="text-[11px] text-slate-400 block">Central Telefônica:</span>
+                    <span className="text-[11px] text-slate-400 block">Telefone:</span>
                     <strong className="font-mono text-sm">{company.phone}</strong>
                   </div>
                 </a>
@@ -95,8 +95,8 @@ export function AboutSants() {
               </div>
             </div>
 
-            <div className="mt-6 pt-3 text-[11px] text-slate-400 text-center">
-              Atendimento de segunda a sexta, das 09h às 18h
+            <div className="mt-6 pt-3 text-xs text-slate-400 text-center">
+              Canal informativo para atendimento de segunda a sexta, das 09h às 18h
             </div>
           </div>
         </div>

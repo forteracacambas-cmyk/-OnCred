@@ -11,6 +11,7 @@ import {
   trackAttendantEntry,
 } from "../utils/atendimento";
 import { BrazilPhoneInput } from "./BrazilPhoneInput";
+import { INSTITUTIONAL_DATA } from "../config/creditConfig";
 
 function detectMobileDevice(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -226,7 +227,7 @@ export default function AttendantRedirect() {
             Informe seus dados para continuar
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed mb-5 text-center">
-            Antes de abrir o WhatsApp do atendente, digite seu nome e número de WhatsApp com DDD.
+            Antes de abrir o WhatsApp, digite seu nome e número de WhatsApp com DDD. A mensagem será aberta para um atendente cadastrado neste canal e só será enviada se você confirmar no aplicativo.
           </p>
           <form onSubmit={handleClientFormSubmit} className="space-y-4">
             <div>
@@ -275,9 +276,21 @@ export default function AttendantRedirect() {
             >
               Continuar para o WhatsApp
             </button>
+            <p className="text-center text-xs sm:text-sm text-slate-200 leading-relaxed pt-1">
+              Ao continuar, seu nome, número de WhatsApp e dados da simulação serão registrados para organizar seu atendimento e exibir o atendente designado ({INSTITUTIONAL_DATA.legalName}). Em seguida, o WhatsApp abrirá com a mensagem preenchida. Ela só será enviada quando você confirmar no aplicativo. Leia a{' '}
+              <a
+                href="/politica-de-privacidade.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-emerald-300 underline hover:text-emerald-200 font-medium"
+              >
+                Política de Privacidade
+              </a>
+              .
+            </p>
           </form>
-          <p className="mt-5 text-[11px] text-slate-400 leading-relaxed border-t border-white/10 pt-4 text-center">
-            Página sob responsabilidade de ZM SOCIEDADE DE CREDITO DIRETO SA (CNPJ 49.947.715/0001-45). O envio da simulação no WhatsApp ocorre apenas com sua confirmação; crédito sujeito à análise e proposta individual com CET.
+          <p className="mt-5 text-xs text-slate-300 leading-relaxed border-t border-white/10 pt-4 text-center">
+            Página em {INSTITUTIONAL_DATA.domain} operada por {INSTITUTIONAL_DATA.legalName} (CNPJ {INSTITUTIONAL_DATA.cnpj}). O envio da simulação no WhatsApp ocorre apenas se você confirmar no aplicativo; crédito sujeito à análise e proposta individual com CET.
           </p>
         </section>
       </main>
@@ -300,14 +313,19 @@ export default function AttendantRedirect() {
             ? `Olá, ${firstName}! Para dar continuidade na sua solicitação de crédito`
             : "Olá! Para dar continuidade na sua solicitação de crédito"}
         </h1>
-        <p role={error ? "alert" : "status"} aria-live="polite" className="text-slate-300 leading-relaxed mb-6">
+        <p role={error ? "alert" : "status"} aria-live="polite" className="text-slate-200 leading-relaxed mb-4">
           {error ||
-            (isDirect && agentName
-              ? `Você está sendo direcionado(a) para o atendente ${agentName}. Aguarde...`
+            (agentName
+              ? `Quem receberá sua mensagem no WhatsApp: atendente ${agentName}${teamName ? ` (${teamName})` : ""}, cadastrado no canal de atendimento da ${INSTITUTIONAL_DATA.legalName}.`
               : teamName
-              ? `Você está sendo direcionado(a) para um de nossos atendentes da ${teamName}. Aguarde...`
-              : "Você está sendo direcionado(a) para um de nossos atendentes. Aguarde...")}
+              ? `Conectando você a um atendente cadastrado na equipe ${teamName} (${INSTITUTIONAL_DATA.legalName}). Aguarde...`
+              : `Conectando você a um atendente cadastrado no canal da ${INSTITUTIONAL_DATA.legalName}. Aguarde...`)}
         </p>
+        {!error && (
+          <p className="text-xs text-slate-300 leading-relaxed mb-6 rounded-xl bg-slate-900/60 border border-white/10 p-3">
+            O WhatsApp será aberto com o resumo da simulação preenchido. <strong>A mensagem só será enviada se você confirmar o envio dentro do aplicativo.</strong>
+          </p>
+        )}
         {/* Pixel de conversão ativado automaticamente nesta página (/contato) */}
         {primaryHref && (
           <a
@@ -330,16 +348,30 @@ export default function AttendantRedirect() {
           </a>
         )}
         {href && (
-          <p className="text-xs text-slate-400 mt-3">
+          <p className="text-xs text-slate-300 mt-3">
             Se o WhatsApp não abrir automaticamente em instantes, toque no botão acima.
           </p>
         )}
         {error && <button onClick={() => setAttempt(v => v + 1)} className="w-full rounded-xl bg-blue-600 px-5 py-4 font-bold hover:bg-blue-500">Tentar novamente</button>}
         {error && <a href="/simulacao" className="inline-block mt-4 text-sm text-slate-300 underline">Voltar ao simulador</a>}
         {error && <a href="https://zmscd.online/" className="block mt-3 underline text-blue-200">Voltar à página inicial da ZM SCD</a>}
-        <p className="mt-5 text-[11px] text-slate-400 leading-relaxed border-t border-white/10 pt-4">
-          Página sob responsabilidade de ZM SOCIEDADE DE CREDITO DIRETO SA (CNPJ 49.947.715/0001-45). O envio da simulação no WhatsApp ocorre apenas com sua confirmação; a análise cadastral, a apresentação do CET na proposta individual e a eventual concessão de crédito cabem à instituição financeira responsável, para maiores de 18 anos e sem cobrança antecipada.
-        </p>
+        <div className="mt-5 text-xs text-slate-300 leading-relaxed border-t border-white/10 pt-4 space-y-2">
+          <p>
+            Página em {INSTITUTIONAL_DATA.domain} operada por {INSTITUTIONAL_DATA.legalName} (CNPJ {INSTITUTIONAL_DATA.cnpj}). A análise cadastral, a apresentação do CET na proposta individual e a eventual concessão de crédito cabem à instituição financiadora responsável, para maiores de 18 anos e sem cobrança antecipada.
+          </p>
+          <p className="text-[11px] text-slate-400">
+            Contato: {INSTITUTIONAL_DATA.phone} · {INSTITUTIONAL_DATA.email}
+          </p>
+          <div className="flex items-center justify-center gap-3 text-[11px] text-slate-400">
+            <a href="/politica-de-privacidade.html" target="_blank" rel="noopener noreferrer" className="underline hover:text-white">
+              Política de Privacidade
+            </a>
+            <span>•</span>
+            <a href="/termos-de-uso.html" target="_blank" rel="noopener noreferrer" className="underline hover:text-white">
+              Termos de Uso
+            </a>
+          </div>
+        </div>
       </section>
     </main>
   );

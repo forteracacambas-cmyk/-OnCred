@@ -31,7 +31,7 @@ export function Footer({ onOpenPrivacy, onOpenTerms }: Props) {
             </p>
             <div className="flex items-center gap-2 text-emerald-400 text-xs pt-2">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Instituição autorizada pelo Banco Central do Brasil</span>
+              <span>Simulação gratuita e ilustrativa • Maiores de 18 anos • Sem cobrança prévia</span>
             </div>
           </div>
 
