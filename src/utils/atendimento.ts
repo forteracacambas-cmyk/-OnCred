@@ -69,26 +69,96 @@ export function setAnalyticsConsent(value: boolean) {
   } else window.ttq?.revokeConsent?.();
   window.dispatchEvent(new Event("oncred_consent"));
 }
+export interface ApiRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
 export async function api(
   path: string,
   method = "GET",
   data?: unknown,
   token?: string,
+  options?: ApiRequestOptions,
 ) {
-  const res = await fetch("/api/" + path, {
-    method,
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: {
-      "X-Requested-With": "oncred-panel",
-      ...(data !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: "Bearer " + token } : {}),
-    },
-    ...(data !== undefined ? { body: JSON.stringify(data) } : {}),
-  });
+  const timeoutMs =
+    typeof options?.timeoutMs === "number" && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 15000;
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : undefined;
+  let timedOut = false;
+
+  const onExternalAbort = () => controller?.abort();
+  if (controller && options?.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    controller && typeof globalThis.setTimeout === "function"
+      ? globalThis.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : undefined;
+
+  let res: Response;
+  try {
+    res = await fetch("/api/" + path, {
+      method,
+      credentials: "same-origin",
+      cache: "no-store",
+      ...(controller ? { signal: controller.signal } : {}),
+      headers: {
+        "X-Requested-With": "oncred-panel",
+        ...(data !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+      },
+      ...(data !== undefined ? { body: JSON.stringify(data) } : {}),
+    });
+  } catch (err: any) {
+    if (timer !== undefined) globalThis.clearTimeout(timer);
+    if (controller && options?.signal) {
+      options.signal.removeEventListener("abort", onExternalAbort);
+    }
+    if (timedOut) {
+      throw Object.assign(
+        new Error("A conexão com o servidor demorou demais. Tente novamente."),
+        { isTimeout: true },
+      );
+    }
+    if (options?.signal?.aborted || err?.name === "AbortError") {
+      throw Object.assign(new Error("Requisição cancelada."), {
+        name: "AbortError",
+        isAbort: true,
+      });
+    }
+    if (err instanceof TypeError) {
+      throw new Error("Sem conexão com o servidor (offline). Verifique sua internet e tente novamente.");
+    }
+    throw err instanceof Error
+      ? err
+      : new Error("Sem conexão com o servidor (offline). Tente novamente.");
+  }
+
+  if (timer !== undefined) globalThis.clearTimeout(timer);
+  if (controller && options?.signal) {
+    options.signal.removeEventListener("abort", onExternalAbort);
+  }
+
   if (!res.headers.get("Content-Type")?.includes("application/json"))
     throw new Error("Serviço de atendimento ainda não publicado/configurado.");
-  const result = await res.json();
+
+  let result: any;
+  try {
+    result = await res.json();
+  } catch {
+    throw new Error("Resposta inválida do servidor. Tente novamente.");
+  }
   if (!res.ok)
     throw Object.assign(new Error(result.error || "Não foi possível salvar."), {
       status: res.status,

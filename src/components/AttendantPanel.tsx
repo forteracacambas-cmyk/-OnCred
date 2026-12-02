@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../utils/atendimento";
+import { api, type ApiRequestOptions } from "../utils/atendimento";
 import "./panel.css";
 
 type Agent = {
@@ -86,14 +86,51 @@ const periods = [
   ["custom", "Personalizado"],
 ] as const;
 
+const SP_TODAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Sao_Paulo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const LEAD_DATETIME_FORMATTER = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const LEAD_SHORTTIME_FORMATTER = new Intl.DateTimeFormat("pt-BR", {
+  timeZone: "America/Sao_Paulo",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const LAST_SYNC_FORMATTER = new Intl.DateTimeFormat("pt-BR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const BRL_CURRENCY_FORMATTER = new Intl.NumberFormat("pt-BR", {
+  style: "currency",
+  currency: "BRL",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function isAbortError(err: any): boolean {
+  return Boolean(err && (err.isAbort === true || err.name === "AbortError"));
+}
+
 function spTodayIso(): string {
   try {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Sao_Paulo",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(Date.now());
+    return SP_TODAY_FORMATTER.format(Date.now());
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
@@ -108,15 +145,7 @@ function formatBrDate(iso: string | null | undefined): string {
 function formatLeadDateTime(ts: number): string {
   if (!ts) return "—";
   try {
-    return new Intl.DateTimeFormat("pt-BR", {
-      timeZone: "America/Sao_Paulo",
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    }).format(ts);
+    return LEAD_DATETIME_FORMATTER.format(ts);
   } catch {
     return new Date(ts).toLocaleString("pt-BR");
   }
@@ -132,24 +161,13 @@ function escapeCsvCell(val: unknown): string {
 
 function formatCurrencyBrl(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "";
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(value);
+  return BRL_CURRENCY_FORMATTER.format(value);
 }
 
 function formatLeadShortTime(ts: number | null | undefined): string {
   if (!ts) return "";
   try {
-    return new Intl.DateTimeFormat("pt-BR", {
-      timeZone: "America/Sao_Paulo",
-      day: "2-digit",
-      month: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(ts);
+    return LEAD_SHORTTIME_FORMATTER.format(ts);
   } catch {
     return new Date(ts).toLocaleString("pt-BR");
   }
@@ -344,6 +362,85 @@ function normalizePhoneClient(input: string): string {
   return n;
 }
 
+function assignStrictlyIncreasingSlots(rawSlots: number[]): number[] {
+  const sorted = [...rawSlots]
+    .map((n) => (Number.isInteger(n) && n >= 1 ? n : 1))
+    .sort((a, b) => a - b);
+  const out: number[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    out.push(i === 0 ? sorted[i] : Math.max(out[i - 1] + 1, sorted[i]));
+  }
+  return out;
+}
+
+type ConfirmDialogState = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  tone?: "danger" | "primary";
+  onConfirm: () => void;
+};
+
+function BatchNumberInput({
+  value,
+  onChange,
+  min = 1,
+  max = 1000,
+  ariaLabel,
+  required,
+}: {
+  value: number;
+  onChange: (next: number) => void;
+  min?: number;
+  max?: number;
+  ariaLabel?: string;
+  required?: boolean;
+}) {
+  const [text, setText] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      aria-label={ariaLabel}
+      required={required}
+      value={focused ? text : String(value)}
+      onFocus={() => {
+        setFocused(true);
+        setText(String(value));
+      }}
+      onChange={(e) => {
+        const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 4);
+        setText(digitsOnly);
+        if (digitsOnly !== "") {
+          const parsed = Number(digitsOnly);
+          if (Number.isFinite(parsed) && parsed >= min) {
+            onChange(Math.max(min, Math.min(max, Math.round(parsed))));
+          }
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = Number(text);
+        const clamped =
+          text !== "" && Number.isFinite(parsed)
+            ? Math.max(min, Math.min(max, Math.round(parsed)))
+            : min;
+        onChange(clamped);
+        setText(String(clamped));
+      }}
+    />
+  );
+}
+
 function serializeSnapshot(batchSize: number, teams: Team[], agents: Agent[]) {
   return JSON.stringify({
     batchSize: Number(batchSize) || 1,
@@ -410,6 +507,8 @@ export default function AttendantPanel() {
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [markingCopied, setMarkingCopied] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [visibleLeadsCount, setVisibleLeadsCount] = useState(150);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   // Team navigation & drawer state
   const [activeTeamTab, setActiveTeamTab] = useState<string>("all");
@@ -437,10 +536,61 @@ export default function AttendantPanel() {
     [dragOverTarget, setDragOverTarget] = useState<string | null>(null),
     [dragOverCard, setDragOverCard] = useState<{ id: string; placement: "before" | "after" } | null>(null);
 
+  const mountedRef = useRef(true);
   const refreshInFlightRef = useRef(false);
   const skipNextStatsEffectRef = useRef(false);
+  const statsReqIdRef = useRef(0);
+  const statsAbortRef = useRef<AbortController | null>(null);
+  const leadsReqIdRef = useRef(0);
+  const leadsAbortRef = useRef<AbortController | null>(null);
+  const verifyReqIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const markingCopiedRef = useRef(markingCopied);
+  markingCopiedRef.current = markingCopied;
+  const confirmDialogRef = useRef(confirmDialog);
+  confirmDialogRef.current = confirmDialog;
+
+  const leadFiltersRef = useRef({
+    leadAgentFilter,
+    leadTeamFilter,
+    leadStatusFilter,
+    leadSearch,
+    mainTab,
+  });
+  leadFiltersRef.current = {
+    leadAgentFilter,
+    leadTeamFilter,
+    leadStatusFilter,
+    leadSearch,
+    mainTab,
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      statsAbortRef.current?.abort();
+      leadsAbortRef.current?.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!confirmDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setConfirmDialog(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmDialog]);
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://zmscd.online";
 
@@ -468,30 +618,58 @@ export default function AttendantPanel() {
     return counts;
   }, [agents]);
 
-  const copyLink = (url: string, id: string) => {
-    try {
-      navigator.clipboard.writeText(url);
-      setCopiedLink(id);
-      setTimeout(() => setCopiedLink(null), 2500);
-    } catch {
-      // fallback
+  const copyLink = async (url: string, id: string) => {
+    const ok = await copyTextReliable(url);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      setError("Não foi possível copiar para a área de transferência.");
+      return;
     }
+    setCopiedLink(id);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setCopiedLink(null);
+      copyTimerRef.current = null;
+    }, 2500);
   };
 
-  const request = useCallback(async (path: string, method = "GET", data?: unknown) => {
-    try {
-      return await api("admin/" + path, method, data, tokenRef.current || undefined);
-    } catch (e: any) {
-      if (e.status === 401) {
-        setToken("");
-        setAuthed(false);
-        setStats(null);
-        setAgents([]);
-        setTeams([]);
+  const request = useCallback(
+    async (
+      path: string,
+      method = "GET",
+      data?: unknown,
+      options?: ApiRequestOptions,
+    ) => {
+      try {
+        return await api(
+          "admin/" + path,
+          method,
+          data,
+          tokenRef.current || undefined,
+          options,
+        );
+      } catch (e: any) {
+        if (e?.status === 401 && mountedRef.current) {
+          statsAbortRef.current?.abort();
+          leadsAbortRef.current?.abort();
+          statsReqIdRef.current++;
+          leadsReqIdRef.current++;
+          setToken("");
+          setAuthed(false);
+          setStats(null);
+          setAgents([]);
+          setTeams([]);
+          setLeadsList([]);
+          setLeadsTotalCount(0);
+          setConfirmDialog(null);
+        }
+        throw e;
       }
-      throw e;
-    }
-  }, []);
+    },
+    [],
+  );
 
   const sortAgentsByPosition = (list: Agent[]) =>
     [...list].sort((a, b) => (a.position - b.position) || a.id.localeCompare(b.id));
@@ -518,24 +696,31 @@ export default function AttendantPanel() {
   };
 
   const verifyTeamsOnServer = async (loadedTeams: Team[]) => {
+    const reqId = ++verifyReqIdRef.current;
     if (!loadedTeams.length) {
-      setVerifiedTeams({});
+      if (mountedRef.current) setVerifiedTeams({});
       return;
     }
     const entries = await Promise.all(
       loadedTeams.map(async (t) => {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 8000);
         try {
           const res = await fetch(`/api/team?slug=${encodeURIComponent(t.slug)}&_t=${Date.now()}`, {
             cache: "no-store",
+            signal: controller.signal,
           });
           if (!res.ok) return [t.id, { online: false, agentCount: 0 }] as const;
           const info = await res.json();
           return [t.id, { online: !!info.online, agentCount: Number(info.agentCount || 0) }] as const;
         } catch {
           return [t.id, { online: false, agentCount: 0 }] as const;
+        } finally {
+          window.clearTimeout(timer);
         }
       }),
     );
+    if (!mountedRef.current || reqId !== verifyReqIdRef.current) return;
     setVerifiedTeams(Object.fromEntries(entries));
   };
 
@@ -584,25 +769,44 @@ export default function AttendantPanel() {
   const fetchFilteredLeads = useCallback(
     async (silent = false) => {
       if (!authed) return;
+      leadsAbortRef.current?.abort();
+      const controller = new AbortController();
+      leadsAbortRef.current = controller;
+      const reqId = ++leadsReqIdRef.current;
+      const startedToken = tokenRef.current;
+
       if (!silent) setLeadsLoading(true);
       try {
-        const res = await request(buildLeadsPath());
+        const res = await request(buildLeadsPath(), "GET", undefined, {
+          signal: controller.signal,
+        });
+        if (!mountedRef.current || reqId !== leadsReqIdRef.current || tokenRef.current !== startedToken) {
+          return;
+        }
         setLeadsList(res.leads || []);
         setLeadsTotalCount(Number(res.total || 0));
       } catch (e: any) {
-        if (!silent) setError(e.message);
+        if (isAbortError(e)) return;
+        if (!silent && mountedRef.current && reqId === leadsReqIdRef.current) {
+          setError(e.message);
+        }
       } finally {
-        if (!silent) setLeadsLoading(false);
+        if (mountedRef.current && reqId === leadsReqIdRef.current) {
+          setLeadsLoading(false);
+        }
       }
     },
     [authed, buildLeadsPath, request],
   );
 
   const refresh = async () => {
+    statsAbortRef.current?.abort();
+    const reqId = ++statsReqIdRef.current;
     const [config, totals] = await Promise.all([
       request("config"),
       request(buildStatsPath()),
     ]);
+    if (!mountedRef.current || reqId !== statsReqIdRef.current) return;
     applyServerSnapshot(config);
     setStats(totals);
     setLeadsList(totals.leads || []);
@@ -614,55 +818,78 @@ export default function AttendantPanel() {
   const refreshLiveStats = useCallback(
     async (manual = false) => {
       if (!authed || refreshInFlightRef.current) return;
+      if (!manual && (busyRef.current || markingCopiedRef.current || confirmDialogRef.current)) {
+        return;
+      }
+      if (manual) {
+        statsAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      statsAbortRef.current = controller;
+      const reqId = ++statsReqIdRef.current;
+      const startedToken = tokenRef.current;
+      const snapFilters = leadFiltersRef.current;
+
       refreshInFlightRef.current = true;
       setRefreshingStats(true);
       try {
         const statsEndpoint = buildStatsPath();
-        if (manual && !isDirtyRef.current) {
-          const [config, totals] = await Promise.all([
-            request("config"),
-            request(statsEndpoint),
-          ]);
-          if (!isDirtyRef.current) {
-            applyServerSnapshot(config);
-          }
-          setStats(totals);
-          if (mainTab === "leads") {
-            const leadsRes = await request(buildLeadsPath());
-            setLeadsList(leadsRes.leads || []);
-            setLeadsTotalCount(Number(leadsRes.total || 0));
-          } else if (!leadAgentFilter && !leadTeamFilter && leadStatusFilter === "all" && !leadSearch.trim()) {
-            setLeadsList(totals.leads || []);
-            setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
-          }
-          setLastStatsAt(Date.now());
+        const shouldFetchConfig = manual && !isDirtyRef.current;
+        const shouldFetchLeads = snapFilters.mainTab === "leads";
+        const [config, totals, leadsRes] = await Promise.all([
+          shouldFetchConfig
+            ? request("config", "GET", undefined, { signal: controller.signal })
+            : Promise.resolve(null),
+          request(statsEndpoint, "GET", undefined, { signal: controller.signal }),
+          shouldFetchLeads
+            ? request(buildLeadsPath(), "GET", undefined, { signal: controller.signal })
+            : Promise.resolve(null),
+        ]);
+        if (!mountedRef.current || reqId !== statsReqIdRef.current || tokenRef.current !== startedToken) {
+          return;
+        }
+        if (config && !isDirtyRef.current) {
+          applyServerSnapshot(config);
           verifyTeamsOnServer(config.teams || []).catch(() => {});
-          setNotice("Contadores e fila atualizados em tempo real.");
-        } else {
-          const totals = await request(statsEndpoint);
-          setStats(totals);
-          if (mainTab === "leads") {
-            const leadsRes = await request(buildLeadsPath());
-            setLeadsList(leadsRes.leads || []);
-            setLeadsTotalCount(Number(leadsRes.total || 0));
-          } else if (!leadAgentFilter && !leadTeamFilter && leadStatusFilter === "all" && !leadSearch.trim()) {
-            setLeadsList(totals.leads || []);
-            setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
-          }
-          setLastStatsAt(Date.now());
-          if (manual) {
-            setNotice("Contadores ao vivo atualizados (seu rascunho não salvo foi preservado).");
-          }
+        }
+        setStats(totals);
+        if (leadsRes) {
+          setLeadsList(leadsRes.leads || []);
+          setLeadsTotalCount(Number(leadsRes.total || 0));
+        } else if (
+          !snapFilters.leadAgentFilter &&
+          !snapFilters.leadTeamFilter &&
+          snapFilters.leadStatusFilter === "all" &&
+          !snapFilters.leadSearch.trim()
+        ) {
+          setLeadsList(totals.leads || []);
+          setLeadsTotalCount(Number(totals.leadsTotal ?? (totals.leads || []).length));
+        }
+        setLastStatsAt(Date.now());
+        if (manual) {
+          setError("");
+          setNotice(
+            config
+              ? "Contadores e fila atualizados em tempo real."
+              : "Contadores ao vivo atualizados (seu rascunho não salvo foi preservado).",
+          );
         }
       } catch (e: any) {
-        if (manual) setError(e.message);
+        if (!isAbortError(e) && manual && mountedRef.current) {
+          setError(e.message);
+        }
       } finally {
         refreshInFlightRef.current = false;
-        setRefreshingStats(false);
+        if (mountedRef.current) {
+          setRefreshingStats(false);
+        }
       }
     },
-    [authed, buildStatsPath, buildLeadsPath, mainTab, leadAgentFilter, leadTeamFilter, leadStatusFilter, leadSearch, request],
+    [authed, buildStatsPath, buildLeadsPath, request],
   );
+
+  const refreshLiveStatsRef = useRef(refreshLiveStats);
+  refreshLiveStatsRef.current = refreshLiveStats;
 
   useEffect(() => {
     document.title = "Painel de atendentes | ZM SCD";
@@ -673,11 +900,16 @@ export default function AttendantPanel() {
 
   useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
     (async () => {
       try {
-        const config = await api("admin/config", "GET");
+        const config = await api("admin/config", "GET", undefined, undefined, {
+          signal: controller.signal,
+        });
         if (!alive) return;
-        const totals = await api("admin/" + buildStatsPath(), "GET");
+        const totals = await api("admin/" + buildStatsPath(), "GET", undefined, undefined, {
+          signal: controller.signal,
+        });
         if (!alive) return;
         applyServerSnapshot(config);
         setStats(totals);
@@ -688,7 +920,7 @@ export default function AttendantPanel() {
         setAuthed(true);
         verifyTeamsOnServer(config.teams || []).catch(() => {});
       } catch (e: any) {
-        if (!alive) return;
+        if (!alive || isAbortError(e)) return;
         if (e?.status !== 401 && e?.message) {
           setError(e.message || "Erro ao verificar sessão.");
         }
@@ -699,6 +931,7 @@ export default function AttendantPanel() {
     })();
     return () => {
       alive = false;
+      controller.abort();
     };
   }, []);
 
@@ -719,24 +952,43 @@ export default function AttendantPanel() {
       return;
     }
     let alive = true;
-    request(buildStatsPath())
+    statsAbortRef.current?.abort();
+    const controller = new AbortController();
+    statsAbortRef.current = controller;
+    const reqId = ++statsReqIdRef.current;
+    const startedToken = tokenRef.current;
+
+    request(buildStatsPath(), "GET", undefined, { signal: controller.signal })
       .then((s) => {
-        if (alive) {
-          setStats(s);
-          if (!leadAgentFilter && !leadTeamFilter && leadStatusFilter === "all" && !leadSearch.trim()) {
-            setLeadsList(s.leads || []);
-            setLeadsTotalCount(Number(s.leadsTotal ?? (s.leads || []).length));
-          }
-          setLastStatsAt(Date.now());
+        if (!alive || !mountedRef.current || reqId !== statsReqIdRef.current || tokenRef.current !== startedToken) {
+          return;
         }
+        const cur = leadFiltersRef.current;
+        setStats(s);
+        if (
+          cur.mainTab !== "leads" &&
+          !cur.leadAgentFilter &&
+          !cur.leadTeamFilter &&
+          cur.leadStatusFilter === "all" &&
+          !cur.leadSearch.trim()
+        ) {
+          setLeadsList(s.leads || []);
+          setLeadsTotalCount(Number(s.leadsTotal ?? (s.leads || []).length));
+        }
+        setLastStatsAt(Date.now());
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (!alive || !mountedRef.current || isAbortError(e)) return;
+        setError(e.message);
+      });
     return () => {
       alive = false;
+      controller.abort();
     };
   }, [authed, period, appliedCustomRange, buildStatsPath, request]);
 
   useEffect(() => {
+    setVisibleLeadsCount(150);
     if (!authed || mainTab !== "leads") return;
     const timer = window.setTimeout(() => {
       fetchFilteredLeads(false);
@@ -758,17 +1010,17 @@ export default function AttendantPanel() {
     if (!authed || !autoRefresh) return;
     const interval = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      refreshLiveStats(false);
+      refreshLiveStatsRef.current(false);
     }, 5000);
     const onVis = () => {
-      if (!document.hidden) refreshLiveStats(false);
+      if (!document.hidden) refreshLiveStatsRef.current(false);
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [authed, autoRefresh, refreshLiveStats]);
+  }, [authed, autoRefresh]);
 
   // Keep activeTeamTab valid if a team is deleted
   useEffect(() => {
@@ -1043,7 +1295,7 @@ export default function AttendantPanel() {
 
     const nextPositions = new Map<string, number>();
     if (isSameColumn) {
-      const slots = currentDestSorted.map((a) => a.position).sort((x, y) => x - y);
+      const slots = assignStrictlyIncreasingSlots(currentDestSorted.map((a) => a.position));
       updatedDest.forEach((a, i) => {
         nextPositions.set(a.id, slots[i] ?? i + 1);
       });
@@ -1051,11 +1303,15 @@ export default function AttendantPanel() {
       const maxPos = agents.reduce((m, a) => Math.max(m, a.position || 0), 0);
       nextPositions.set(agentId, maxPos + 1);
     } else {
-      const combinedSlots = [...currentDestSorted.map((a) => a.position), moving.position].sort(
-        (x, y) => x - y,
+      const existingOtherMax = agents
+        .filter((a) => (a.team_id || null) !== targetTeamId && a.id !== agentId)
+        .reduce((m, a) => Math.max(m, a.position || 0), 0);
+      const rawSlots = [...currentDestSorted.map((a) => a.position), moving.position];
+      const slots = assignStrictlyIncreasingSlots(
+        rawSlots.map((p) => (p >= 1 ? p : existingOtherMax + 1)),
       );
       updatedDest.forEach((a, i) => {
-        nextPositions.set(a.id, combinedSlots[i] ?? i + 1);
+        nextPositions.set(a.id, slots[i] ?? i + 1);
       });
     }
 
@@ -1100,15 +1356,20 @@ export default function AttendantPanel() {
     const swapIdx = idx + direction;
     if (idx === -1 || swapIdx < 0 || swapIdx >= colAgents.length) return;
 
-    const currentAgent = colAgents[idx];
-    const neighbor = colAgents[swapIdx];
+    const reordered = [...colAgents];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+
+    const slots = assignStrictlyIncreasingSlots(colAgents.map((a) => a.position));
+    const nextPositions = new Map<string, number>();
+    reordered.forEach((a, i) => {
+      nextPositions.set(a.id, slots[i] ?? i + 1);
+    });
 
     const nextAgents = sortAgentsByPosition(
-      agents.map((a) => {
-        if (a.id === currentAgent.id) return { ...a, position: neighbor.position };
-        if (a.id === neighbor.id) return { ...a, position: currentAgent.position };
-        return a;
-      }),
+      agents.map((a) =>
+        nextPositions.has(a.id) ? { ...a, position: nextPositions.get(a.id)! } : a,
+      ),
     );
 
     setError("");
@@ -1209,16 +1470,18 @@ export default function AttendantPanel() {
   };
 
   const deleteAgentStage = (agent: Agent) => {
-    if (
-      !confirm(
-        `Remover ${agent.name} desta equipe/distribuição? O histórico anterior será preservado após salvar.`,
-      )
-    )
-      return;
-    setError("");
-    setAgents((prev) => prev.filter((a) => a.id !== agent.id));
-    if (editing?.id === agent.id) resetEditAgent();
-    setNotice(`${agent.name} marcado para remoção. Clique em "Salvar alterações" para confirmar online.`);
+    setConfirmDialog({
+      title: `Remover ${agent.name}?`,
+      message: `Remover ${agent.name} desta equipe/distribuição? O histórico anterior será preservado após clicar em "Salvar alterações".`,
+      confirmLabel: "Remover do rascunho",
+      tone: "danger",
+      onConfirm: () => {
+        setError("");
+        setAgents((prev) => prev.filter((a) => a.id !== agent.id));
+        if (editing?.id === agent.id) resetEditAgent();
+        setNotice(`${agent.name} marcado para remoção. Clique em "Salvar alterações" para confirmar online.`);
+      },
+    });
   };
 
   const toggleTeamActive = (t: Team) => {
@@ -1232,34 +1495,36 @@ export default function AttendantPanel() {
   };
 
   const deleteTeamStage = (t: Team) => {
-    if (
-      !confirm(
-        `Excluir a equipe "${t.name}"? Números exclusivos dela voltarão para o Site Principal; cópias já existentes no Site Principal serão apenas removidas desta equipe.`,
-      )
-    )
-      return;
-    setError("");
-    setTeams((prev) => prev.filter((item) => item.id !== t.id));
-    setAgents((prev) => {
-      const generalPhones = new Set(
-        prev.filter((a) => !a.team_id).map((a) => a.phone),
-      );
-      const result: Agent[] = [];
-      for (const a of prev) {
-        if (a.team_id !== t.id) {
-          result.push(a);
-          continue;
-        }
-        if (generalPhones.has(a.phone)) {
-          continue;
-        }
-        generalPhones.add(a.phone);
-        result.push({ ...a, team_id: null });
-      }
-      return result;
+    setConfirmDialog({
+      title: `Excluir a equipe "${t.name}"?`,
+      message: `Excluir a equipe "${t.name}"? Números exclusivos dela voltarão para o Site Principal; cópias já existentes no Site Principal serão apenas removidas desta equipe.`,
+      confirmLabel: "Excluir equipe",
+      tone: "danger",
+      onConfirm: () => {
+        setError("");
+        setTeams((prev) => prev.filter((item) => item.id !== t.id));
+        setAgents((prev) => {
+          const generalPhones = new Set(
+            prev.filter((a) => !a.team_id).map((a) => a.phone),
+          );
+          const result: Agent[] = [];
+          for (const a of prev) {
+            if (a.team_id !== t.id) {
+              result.push(a);
+              continue;
+            }
+            if (generalPhones.has(a.phone)) {
+              continue;
+            }
+            generalPhones.add(a.phone);
+            result.push({ ...a, team_id: null });
+          }
+          return result;
+        });
+        if (editingTeam?.id === t.id) resetTeamForm();
+        setNotice(`Equipe "${t.name}" removida no rascunho. Clique em "Salvar alterações" para aplicar online.`);
+      },
     });
-    if (editingTeam?.id === t.id) resetTeamForm();
-    setNotice(`Equipe "${t.name}" removida no rascunho. Clique em "Salvar alterações" para aplicar online.`);
   };
 
   const updateTeamBatchStage = (teamId: string, nextVal: number) => {
@@ -1311,33 +1576,47 @@ export default function AttendantPanel() {
 
   const publishAllChanges = () =>
     run(async () => {
+      statsAbortRef.current?.abort();
+      const reqId = ++statsReqIdRef.current;
       const cleanBatch = Math.max(1, Math.min(1000, Math.round(Number(batch) || 1)));
-      const saved = await request("save", "POST", {
-        batchSize: cleanBatch,
-        teams: teams.map((t) => ({
-          id: t.id,
-          name: t.name,
-          slug: t.slug,
-          batch_size: Math.max(1, Math.min(1000, Math.round(Number(t.batch_size) || 1))),
-          active: !!t.active,
-          sync_mode: t.sync_mode || "independent",
-        })),
-        agents: agents.map((a) => ({
-          id: a.id,
-          name: a.name,
-          phone: a.phone,
-          position: a.position,
-          active: !!a.active,
-          team_id: a.team_id || null,
-        })),
-      });
+      const saved = await request(
+        "save",
+        "POST",
+        {
+          batchSize: cleanBatch,
+          teams: teams.map((t) => ({
+            id: t.id,
+            name: t.name,
+            slug: t.slug,
+            batch_size: Math.max(1, Math.min(1000, Math.round(Number(t.batch_size) || 1))),
+            active: !!t.active,
+            sync_mode: t.sync_mode || "independent",
+          })),
+          agents: agents.map((a) => ({
+            id: a.id,
+            name: a.name,
+            phone: a.phone,
+            position: a.position,
+            active: !!a.active,
+            team_id: a.team_id || null,
+          })),
+        },
+        { timeoutMs: 25000 },
+      );
+      if (!mountedRef.current) return;
+      resetEditAgent();
+      resetTeamForm();
       applyServerSnapshot({
         batchSize: saved.batchSize,
         agents: saved.agents,
         teams: saved.teams,
       });
       const totals = await request(buildStatsPath());
+      if (!mountedRef.current || reqId !== statsReqIdRef.current) return;
       setStats(totals);
+      if (leadFiltersRef.current.mainTab === "leads") {
+        fetchFilteredLeads(true);
+      }
       setLastStatsAt(Date.now());
       await verifyTeamsOnServer(saved.teams || []);
 
@@ -1359,18 +1638,30 @@ export default function AttendantPanel() {
     });
 
   const clearHistory = () => {
-    if (
-      !confirm(
-        "Tem certeza que deseja limpar todo o histórico? Todos os atendimentos, encaminhamentos, dados de clientes e contadores do painel serão zerados permanentemente.",
-      )
-    )
-      return;
-    run(async () => {
-      await request("clear-history", "POST", {});
-      setLeadsList([]);
-      setLeadsTotalCount(0);
-      await refresh();
-      setNotice("Histórico limpo com sucesso! Nenhum registro restante no painel.");
+    setConfirmDialog({
+      title: "Limpar todo o histórico?",
+      message:
+        "Todos os atendimentos, encaminhamentos, dados de clientes e contadores do painel serão zerados permanentemente.",
+      confirmLabel: "Limpar histórico",
+      tone: "danger",
+      onConfirm: () => {
+        run(async () => {
+          statsAbortRef.current?.abort();
+          leadsAbortRef.current?.abort();
+          statsReqIdRef.current++;
+          leadsReqIdRef.current++;
+          await request("clear-history", "POST", {});
+          if (!mountedRef.current) return;
+          setSelectedLeadIds([]);
+          setLeadAgentFilter("");
+          setLeadTeamFilter("");
+          setLeadSearch("");
+          setLeadsList([]);
+          setLeadsTotalCount(0);
+          await refresh();
+          setNotice("Histórico limpo com sucesso! Nenhum registro restante no painel.");
+        });
+      },
     });
   };
 
@@ -1453,11 +1744,16 @@ export default function AttendantPanel() {
 
     setMarkingCopied(true);
     try {
+      statsAbortRef.current?.abort();
+      leadsAbortRef.current?.abort();
+      const reqId = ++statsReqIdRef.current;
+      leadsReqIdRef.current++;
       const idsToMark = rowsToCopy.map((r) => r.id);
       const res = await request("leads/mark-copied", "POST", {
         leadIds: idsToMark,
         copied: true,
       });
+      if (!mountedRef.current) return;
       const markedSet = new Set<string>(res.updatedIds || idsToMark);
       const ts = Number(res.copiedAt || Date.now());
       setLeadsList((prev) => {
@@ -1470,17 +1766,20 @@ export default function AttendantPanel() {
       });
       setSelectedLeadIds([]);
       const totals = await request(buildStatsPath());
+      if (!mountedRef.current || reqId !== statsReqIdRef.current) return;
       setStats(totals);
       setNotice(
         `${rowsToCopy.length} cliente${rowsToCopy.length === 1 ? "" : "s"} copiado${rowsToCopy.length === 1 ? "" : "s"} para enviar no WhatsApp! Já marcado${rowsToCopy.length === 1 ? "" : "s"} como copiado${rowsToCopy.length === 1 ? "" : "s"} (não será selecionado novamente).`,
       );
     } catch (e: any) {
-      setError(
-        e.message ||
-          "A lista foi copiada, mas houve falha ao registrar como já copiado no servidor.",
-      );
+      if (mountedRef.current && !isAbortError(e)) {
+        setError(
+          e.message ||
+            "A lista foi copiada, mas houve falha ao registrar como já copiado no servidor.",
+        );
+      }
     } finally {
-      setMarkingCopied(false);
+      if (mountedRef.current) setMarkingCopied(false);
     }
   };
 
@@ -1490,10 +1789,15 @@ export default function AttendantPanel() {
     setError("");
     setNotice("");
     try {
+      statsAbortRef.current?.abort();
+      leadsAbortRef.current?.abort();
+      const reqId = ++statsReqIdRef.current;
+      leadsReqIdRef.current++;
       await request("leads/mark-copied", "POST", {
         leadIds: [lead.id],
         copied: false,
       });
+      if (!mountedRef.current) return;
       setLeadsList((prev) => {
         const updated = prev.map((l) =>
           l.id === lead.id ? { ...l, copied_at: null } : l,
@@ -1503,12 +1807,15 @@ export default function AttendantPanel() {
           : updated;
       });
       const totals = await request(buildStatsPath());
+      if (!mountedRef.current || reqId !== statsReqIdRef.current) return;
       setStats(totals);
       setNotice(`Cliente "${lead.client_name || "sem nome"}" voltou para a fila de seleção.`);
     } catch (e: any) {
-      setError(e.message || "Erro ao reativar cliente para cópia.");
+      if (mountedRef.current && !isAbortError(e)) {
+        setError(e.message || "Erro ao reativar cliente para cópia.");
+      }
     } finally {
-      setMarkingCopied(false);
+      if (mountedRef.current) setMarkingCopied(false);
     }
   };
 
@@ -1517,7 +1824,9 @@ export default function AttendantPanel() {
     setExportingCsv(true);
     setError("");
     try {
-      const res = await request(buildLeadsPath({ limit: 5000 }));
+      const res = await request(buildLeadsPath({ limit: 5000 }), "GET", undefined, {
+        timeoutMs: 30000,
+      });
       const rows: LeadRecord[] = res.leads || [];
       if (rows.length === 0) {
         setError("Não há clientes para exportar neste filtro/período.");
@@ -1651,17 +1960,189 @@ export default function AttendantPanel() {
 
   const formattedLastSync = useMemo(() => {
     if (!lastStatsAt) return "";
-    return new Intl.DateTimeFormat("pt-BR", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    }).format(lastStatsAt);
+    try {
+      return LAST_SYNC_FORMATTER.format(lastStatsAt);
+    } catch {
+      return "";
+    }
   }, [lastStatsAt]);
 
-  const sortedAgents = sortAgentsByPosition(agents);
-  const generalAgents = sortedAgents.filter((a) => !a.team_id);
-  const generalActiveCount = generalAgents.filter((a) => a.active).length;
+  const sortedAgents = useMemo(() => sortAgentsByPosition(agents), [agents]);
+  const generalAgents = useMemo(() => sortedAgents.filter((a) => !a.team_id), [sortedAgents]);
+  const generalActiveCount = useMemo(
+    () => generalAgents.filter((a) => a.active).length,
+    [generalAgents],
+  );
   const generalQueue: QueuePreview | undefined = stats?.queues?.general;
+
+  type ChannelAgentCard = {
+    id: string;
+    name: string;
+    phone: string;
+    active: number;
+    deleted: number;
+    new_clients: number;
+    uncopied_leads: number;
+    identified_leads: number;
+  };
+  type ChannelGroup = {
+    key: string;
+    title: string;
+    shortLabel: string;
+    urlPath: string;
+    modeNote: string;
+    pausedTeam: boolean;
+    totalClients: number;
+    totalUncopied: number;
+    totalIdentified: number;
+    agents: ChannelAgentCard[];
+  };
+
+  const statsAgents: any[] = stats?.agents || [];
+  const leadChannelGroups = useMemo<ChannelGroup[]>(() => {
+    const channelRows: any[] = stats?.channelAgentStats || [];
+    const channelRowMap = new Map<string, any>();
+    for (const row of channelRows) {
+      channelRowMap.set(`${row.channel_key}::${row.agent_id}`, row);
+    }
+
+    const buildAgentCardsForChannel = (
+      channelKey: string,
+      basePool: any[],
+    ): ChannelAgentCard[] => {
+      const seenIds = new Set<string>();
+      const result: ChannelAgentCard[] = [];
+      for (const base of basePool) {
+        if (seenIds.has(base.id)) continue;
+        seenIds.add(base.id);
+        const row = channelRowMap.get(`${channelKey}::${base.id}`);
+        if (base.deleted && !row) continue;
+        result.push({
+          id: base.id,
+          name: base.name,
+          phone: base.phone,
+          active: Number(base.active ?? 1),
+          deleted: Number(base.deleted ?? 0),
+          new_clients: Number(row?.new_clients ?? 0),
+          uncopied_leads: Number(row?.uncopied_leads ?? 0),
+          identified_leads: Number(row?.identified_leads ?? 0),
+        });
+      }
+      for (const row of channelRows) {
+        if (row.channel_key !== channelKey) continue;
+        if (seenIds.has(row.agent_id)) continue;
+        seenIds.add(row.agent_id);
+        result.push({
+          id: row.agent_id,
+          name: row.agent_name || "Atendente",
+          phone: row.agent_phone || "",
+          active: Number(row.agent_active ?? 0),
+          deleted: Number(row.agent_deleted ?? 0),
+          new_clients: Number(row.new_clients ?? 0),
+          uncopied_leads: Number(row.uncopied_leads ?? 0),
+          identified_leads: Number(row.identified_leads ?? 0),
+        });
+      }
+      return result;
+    };
+
+    const generalBasePool = statsAgents.filter((a) => !a.team_id);
+    const groups: ChannelGroup[] = [];
+
+    const generalCards = buildAgentCardsForChannel("__general__", generalBasePool);
+    groups.push({
+      key: "__general__",
+      title: "Site Principal",
+      shortLabel: "Site Principal",
+      urlPath: "/",
+      modeNote: "",
+      pausedTeam: false,
+      totalClients: generalCards.reduce((acc, x) => acc + x.new_clients, 0),
+      totalUncopied: generalCards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+      totalIdentified: generalCards.reduce((acc, x) => acc + x.identified_leads, 0),
+      agents: generalCards,
+    });
+
+    const activeTeamIds = new Set<string>();
+    for (const t of teams) {
+      activeTeamIds.add(t.id);
+      const sm = (t.sync_mode || "independent") as SyncMode;
+      const isMirroredTeam = sm === "general_same" || sm === "general_reverse";
+      const teamPool = isMirroredTeam
+        ? sm === "general_reverse"
+          ? [...generalBasePool].reverse()
+          : generalBasePool
+        : statsAgents.filter((a) => a.team_id === t.id);
+      const cards = buildAgentCardsForChannel(t.id, teamPool);
+      const modeNote =
+        sm === "general_reverse"
+          ? "Espelho invertido do Site Principal"
+          : sm === "general_same"
+          ? "Espelho do Site Principal"
+          : "Lista própria";
+      groups.push({
+        key: t.id,
+        title: t.name,
+        shortLabel: t.name,
+        urlPath: `/${t.slug}`,
+        modeNote,
+        pausedTeam: !t.active,
+        totalClients: cards.reduce((acc, x) => acc + x.new_clients, 0),
+        totalUncopied: cards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+        totalIdentified: cards.reduce((acc, x) => acc + x.identified_leads, 0),
+        agents: cards,
+      });
+    }
+
+    const directCards = buildAgentCardsForChannel("__direct__", []).filter(
+      (x) => x.new_clients > 0,
+    );
+    if (directCards.length > 0 || leadTeamFilter === "__direct__") {
+      groups.push({
+        key: "__direct__",
+        title: "Links diretos",
+        shortLabel: "Link direto",
+        urlPath: "/atendimento",
+        modeNote: "Acesso individual por posição",
+        pausedTeam: false,
+        totalClients: directCards.reduce((acc, x) => acc + x.new_clients, 0),
+        totalUncopied: directCards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+        totalIdentified: directCards.reduce((acc, x) => acc + x.identified_leads, 0),
+        agents: directCards,
+      });
+    }
+
+    const orphanTeamKeys = Array.from(
+      new Set(
+        channelRows
+          .map((r) => r.channel_key)
+          .filter(
+            (k) =>
+              k &&
+              k !== "__general__" &&
+              k !== "__direct__" &&
+              !activeTeamIds.has(k),
+          ),
+      ),
+    );
+    for (const orphanKey of orphanTeamKeys) {
+      const cards = buildAgentCardsForChannel(orphanKey, []);
+      groups.push({
+        key: orphanKey,
+        title: "Equipe removida",
+        shortLabel: "Equipe removida",
+        urlPath: "",
+        modeNote: "Histórico preservado",
+        pausedTeam: true,
+        totalClients: cards.reduce((acc, x) => acc + x.new_clients, 0),
+        totalUncopied: cards.reduce((acc, x) => acc + x.uncopied_leads, 0),
+        totalIdentified: cards.reduce((acc, x) => acc + x.identified_leads, 0),
+        agents: cards,
+      });
+    }
+
+    return groups;
+  }, [statsAgents, stats?.channelAgentStats, teams, leadTeamFilter]);
 
   const renderQueueBar = (queueInfo: QueuePreview | undefined, isUnsaved: boolean) => {
     if (!queueInfo || !queueInfo.receivingNow) return null;
@@ -1805,13 +2286,12 @@ export default function AttendantPanel() {
             <div className="team-controls-group">
               <div className="team-batch-field">
                 <span>Lote:</span>
-                <input
-                  type="number"
-                  aria-label={`Cliques por atendente em ${title}`}
+                <BatchNumberInput
+                  ariaLabel={`Cliques por atendente em ${title}`}
                   min={1}
                   max={1000}
                   value={batchValue}
-                  onChange={(e) => onBatchChange(Number(e.target.value))}
+                  onChange={onBatchChange}
                 />
                 <span>por vez</span>
               </div>
@@ -2333,10 +2813,11 @@ export default function AttendantPanel() {
     } else if (teamActiveCount === 0) {
       statusLabel = "Sem atendentes ativos";
       statusClass = "empty";
+    } else if (serverStatus && !serverStatus.online) {
+      statusLabel = `Verificando publicação (${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""})`;
+      statusClass = "pending";
     } else {
-      statusLabel = serverStatus?.online
-        ? `Online · ${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""}`
-        : `Online · ${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""}`;
+      statusLabel = `Online · ${teamActiveCount} ativo${teamActiveCount > 1 ? "s" : ""}`;
       statusClass = "online";
     }
 
@@ -2411,9 +2892,15 @@ export default function AttendantPanel() {
               <button
                 type="button"
                 className="ghost"
+                disabled={busy}
                 onClick={() =>
                   run(async () => {
+                    statsAbortRef.current?.abort();
+                    leadsAbortRef.current?.abort();
+                    statsReqIdRef.current++;
+                    leadsReqIdRef.current++;
                     await request("logout", "POST", {});
+                    if (!mountedRef.current) return;
                     setToken("");
                     setAuthed(false);
                     setStats(null);
@@ -2421,6 +2908,7 @@ export default function AttendantPanel() {
                     setTeams([]);
                     setLeadsList([]);
                     setLeadsTotalCount(0);
+                    setSelectedLeadIds([]);
                     resetEditAgent();
                     resetTeamForm();
                   })
@@ -2434,12 +2922,28 @@ export default function AttendantPanel() {
 
         {error && (
           <div role="alert" className="panel-alert">
-            {error}
+            <span>{error}</span>
+            <button
+              type="button"
+              className="panel-alert-close"
+              aria-label="Fechar aviso de erro"
+              onClick={() => setError("")}
+            >
+              ✕
+            </button>
           </div>
         )}
         {notice && (
           <div role="status" className="panel-success">
-            {notice}
+            <span>{notice}</span>
+            <button
+              type="button"
+              className="panel-alert-close"
+              aria-label="Fechar notificação"
+              onClick={() => setNotice("")}
+            >
+              ✕
+            </button>
           </div>
         )}
 
@@ -2454,10 +2958,14 @@ export default function AttendantPanel() {
             onSubmit={(e) => {
               e.preventDefault();
               run(async () => {
+                statsAbortRef.current?.abort();
+                leadsAbortRef.current?.abort();
+                const reqId = ++statsReqIdRef.current;
                 const data = await api("login", "POST", { password });
                 const nextToken = data.token || "";
                 const config = await api("admin/config", "GET", undefined, nextToken || undefined);
                 const totals = await api("admin/" + buildStatsPath(), "GET", undefined, nextToken || undefined);
+                if (!mountedRef.current || reqId !== statsReqIdRef.current) return;
                 setPassword("");
                 tokenRef.current = nextToken;
                 setToken(nextToken);
@@ -2487,7 +2995,7 @@ export default function AttendantPanel() {
                 maxLength={128}
               />
             </label>
-            <button className="primary" disabled={busy}>
+            <button type="submit" className="primary" disabled={busy}>
               {busy ? "Entrando…" : "Entrar"}
             </button>
           </form>
@@ -2639,173 +3147,7 @@ export default function AttendantPanel() {
                   selectableLeads.length > 0 &&
                   selectableLeads.every((l) => selectedSet.has(l.id));
                 const selectedCount = selectableLeads.filter((l) => selectedSet.has(l.id)).length;
-
-                type ChannelAgentCard = {
-                  id: string;
-                  name: string;
-                  phone: string;
-                  active: number;
-                  deleted: number;
-                  new_clients: number;
-                  uncopied_leads: number;
-                  identified_leads: number;
-                };
-                type ChannelGroup = {
-                  key: string;
-                  title: string;
-                  shortLabel: string;
-                  urlPath: string;
-                  modeNote: string;
-                  pausedTeam: boolean;
-                  totalClients: number;
-                  totalUncopied: number;
-                  totalIdentified: number;
-                  agents: ChannelAgentCard[];
-                };
-
-                const statsAgents: any[] = stats?.agents || [];
-                const channelRows: any[] = stats?.channelAgentStats || [];
-                const channelRowMap = new Map<string, any>();
-                for (const row of channelRows) {
-                  channelRowMap.set(`${row.channel_key}::${row.agent_id}`, row);
-                }
-
-                const buildAgentCardsForChannel = (
-                  channelKey: string,
-                  basePool: any[],
-                ): ChannelAgentCard[] => {
-                  const seenIds = new Set<string>();
-                  const result: ChannelAgentCard[] = [];
-                  for (const base of basePool) {
-                    if (seenIds.has(base.id)) continue;
-                    seenIds.add(base.id);
-                    const row = channelRowMap.get(`${channelKey}::${base.id}`);
-                    if (base.deleted && !row) continue;
-                    result.push({
-                      id: base.id,
-                      name: base.name,
-                      phone: base.phone,
-                      active: Number(base.active ?? 1),
-                      deleted: Number(base.deleted ?? 0),
-                      new_clients: Number(row?.new_clients ?? 0),
-                      uncopied_leads: Number(row?.uncopied_leads ?? 0),
-                      identified_leads: Number(row?.identified_leads ?? 0),
-                    });
-                  }
-                  for (const row of channelRows) {
-                    if (row.channel_key !== channelKey) continue;
-                    if (seenIds.has(row.agent_id)) continue;
-                    seenIds.add(row.agent_id);
-                    result.push({
-                      id: row.agent_id,
-                      name: row.agent_name || "Atendente",
-                      phone: row.agent_phone || "",
-                      active: Number(row.agent_active ?? 0),
-                      deleted: Number(row.agent_deleted ?? 0),
-                      new_clients: Number(row.new_clients ?? 0),
-                      uncopied_leads: Number(row.uncopied_leads ?? 0),
-                      identified_leads: Number(row.identified_leads ?? 0),
-                    });
-                  }
-                  return result;
-                };
-
-                const generalBasePool = statsAgents.filter((a) => !a.team_id);
-                const leadChannelGroups: ChannelGroup[] = [];
-
-                const generalCards = buildAgentCardsForChannel("__general__", generalBasePool);
-                leadChannelGroups.push({
-                  key: "__general__",
-                  title: "Site Principal",
-                  shortLabel: "Site Principal",
-                  urlPath: "/",
-                  modeNote: "",
-                  pausedTeam: false,
-                  totalClients: generalCards.reduce((acc, x) => acc + x.new_clients, 0),
-                  totalUncopied: generalCards.reduce((acc, x) => acc + x.uncopied_leads, 0),
-                  totalIdentified: generalCards.reduce((acc, x) => acc + x.identified_leads, 0),
-                  agents: generalCards,
-                });
-
-                const activeTeamIds = new Set<string>();
-                for (const t of teams) {
-                  activeTeamIds.add(t.id);
-                  const sm = (t.sync_mode || "independent") as SyncMode;
-                  const isMirroredTeam = sm === "general_same" || sm === "general_reverse";
-                  const teamPool = isMirroredTeam
-                    ? sm === "general_reverse"
-                      ? [...generalBasePool].reverse()
-                      : generalBasePool
-                    : statsAgents.filter((a) => a.team_id === t.id);
-                  const cards = buildAgentCardsForChannel(t.id, teamPool);
-                  const modeNote =
-                    sm === "general_reverse"
-                      ? "Espelho invertido do Site Principal"
-                      : sm === "general_same"
-                      ? "Espelho do Site Principal"
-                      : "Lista própria";
-                  leadChannelGroups.push({
-                    key: t.id,
-                    title: t.name,
-                    shortLabel: t.name,
-                    urlPath: `/${t.slug}`,
-                    modeNote,
-                    pausedTeam: !t.active,
-                    totalClients: cards.reduce((acc, x) => acc + x.new_clients, 0),
-                    totalUncopied: cards.reduce((acc, x) => acc + x.uncopied_leads, 0),
-                    totalIdentified: cards.reduce((acc, x) => acc + x.identified_leads, 0),
-                    agents: cards,
-                  });
-                }
-
-                // Links diretos (/atendimentoN)
-                const directCards = buildAgentCardsForChannel("__direct__", []).filter(
-                  (x) => x.new_clients > 0,
-                );
-                if (directCards.length > 0 || leadTeamFilter === "__direct__") {
-                  leadChannelGroups.push({
-                    key: "__direct__",
-                    title: "Links diretos",
-                    shortLabel: "Link direto",
-                    urlPath: "/atendimento",
-                    modeNote: "Acesso individual por posição",
-                    pausedTeam: false,
-                    totalClients: directCards.reduce((acc, x) => acc + x.new_clients, 0),
-                    totalUncopied: directCards.reduce((acc, x) => acc + x.uncopied_leads, 0),
-                    totalIdentified: directCards.reduce((acc, x) => acc + x.identified_leads, 0),
-                    agents: directCards,
-                  });
-                }
-
-                // Eventuais equipes antigas removidas com histórico no período
-                const orphanTeamKeys = Array.from(
-                  new Set(
-                    channelRows
-                      .map((r) => r.channel_key)
-                      .filter(
-                        (k) =>
-                          k &&
-                          k !== "__general__" &&
-                          k !== "__direct__" &&
-                          !activeTeamIds.has(k),
-                      ),
-                  ),
-                );
-                for (const orphanKey of orphanTeamKeys) {
-                  const cards = buildAgentCardsForChannel(orphanKey, []);
-                  leadChannelGroups.push({
-                    key: orphanKey,
-                    title: "Equipe removida",
-                    shortLabel: "Equipe removida",
-                    urlPath: "",
-                    modeNote: "Histórico preservado",
-                    pausedTeam: true,
-                    totalClients: cards.reduce((acc, x) => acc + x.new_clients, 0),
-                    totalUncopied: cards.reduce((acc, x) => acc + x.uncopied_leads, 0),
-                    totalIdentified: cards.reduce((acc, x) => acc + x.identified_leads, 0),
-                    agents: cards,
-                  });
-                }
+                const renderedLeads = leadsList.slice(0, visibleLeadsCount);
 
                 const visibleChannelGroups = leadTeamFilter
                   ? leadChannelGroups.filter((g) => g.key === leadTeamFilter)
@@ -3220,7 +3562,7 @@ export default function AttendantPanel() {
                             </tr>
                           </thead>
                           <tbody>
-                            {leadsList.map((lead) => {
+                            {renderedLeads.map((lead) => {
                               const clientDigits = String(lead.client_phone || "").replace(/\D/g, "");
                               const isCopiedRow = Boolean(lead.copied_at);
                               const isChecked = !isCopiedRow && selectedSet.has(lead.id);
@@ -3354,6 +3696,29 @@ export default function AttendantPanel() {
                         </table>
                       </div>
                     )}
+                    {leadsList.length > visibleLeadsCount && (
+                      <div className="leads-pagination-bar">
+                        <span>
+                          Mostrando {renderedLeads.length} de {leadsList.length} registros carregados
+                        </span>
+                        <div className="leads-pagination-actions">
+                          <button
+                            type="button"
+                            className="btn-sm"
+                            onClick={() => setVisibleLeadsCount((c) => c + 150)}
+                          >
+                            Mostrar mais (+150)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-sm ghost"
+                            onClick={() => setVisibleLeadsCount(leadsList.length)}
+                          >
+                            Mostrar todos ({leadsList.length})
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </section>
                 );
               })()
@@ -3482,12 +3847,12 @@ export default function AttendantPanel() {
                       </label>
                       <label>
                         Lote (por vez)
-                        <input
-                          type="number"
+                        <BatchNumberInput
                           min={1}
                           max={1000}
                           value={teamBatch}
-                          onChange={(e) => setTeamBatch(Number(e.target.value))}
+                          onChange={setTeamBatch}
+                          required
                         />
                       </label>
                       <label>
@@ -3537,6 +3902,43 @@ export default function AttendantPanel() {
           </>
         )}
       </div>
+      {confirmDialog && (
+        <div
+          className="panel-modal-backdrop"
+          onClick={() => setConfirmDialog(null)}
+        >
+          <div
+            className="panel-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="panel-confirm-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="panel-confirm-title">{confirmDialog.title}</h3>
+            <p>{confirmDialog.message}</p>
+            <div className="panel-modal-actions">
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setConfirmDialog(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className={confirmDialog.tone === "danger" ? "danger" : "primary"}
+                onClick={() => {
+                  const action = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  action();
+                }}
+              >
+                {confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

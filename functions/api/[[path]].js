@@ -1184,7 +1184,7 @@ async function handle({ request, env, params }) {
       return json({ ok: true });
     }
     if (path === "/api/admin/save" && request.method === "POST") {
-      const data = await body(request, 65536);
+      const data = await body(request, 262144);
       const batchSize = Number(data.batchSize);
       if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000)
         fail("O lote do Site Principal deve ser de 1 a 1000.");
