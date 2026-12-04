@@ -45,9 +45,11 @@ export default function App() {
     );
   }
 
-  // 3. Páginas Dedicadas de Atendente (/atendimento1) e Equipes (/equipe1, /vendas, etc.)
+  // 3. Páginas Dedicadas de Atendente (/atendimento1) e Equipes (/equipe1 até /equipe10)
   const searchParams = new URLSearchParams(location.search);
-  const basePath = path.replace(/\/simulacao$/i, "");
+  const rawBasePath = path.replace(/\/simulacao$/i, "");
+  const equipeAliasMatch = rawBasePath.match(/^\/equipes?\/?(10|[1-9])$/i);
+  const basePath = equipeAliasMatch ? `/equipe${equipeAliasMatch[1]}` : rawBasePath;
   const agentPathMatch = basePath.match(/^\/(?:atendimento|atendente)([1-9]\d*|[a-z0-9_-]+)$/i);
 
   const queryAgent = searchParams.get("atendente") || searchParams.get("agente");
@@ -70,7 +72,9 @@ export default function App() {
       : undefined;
 
   const queryTeam = searchParams.get("equipe") || searchParams.get("team");
-  const validQueryTeam = queryTeam && !/^[0-9a-f-]{36}$/i.test(queryTeam.trim()) ? queryTeam.trim() : undefined;
+  const trimmedQueryTeam = queryTeam && !/^[0-9a-f-]{36}$/i.test(queryTeam.trim()) ? queryTeam.trim() : undefined;
+  const queryTeamAliasMatch = trimmedQueryTeam?.match(/^equipes?\/?(10|[1-9])$/i);
+  const validQueryTeam = queryTeamAliasMatch ? `equipe${queryTeamAliasMatch[1]}` : trimmedQueryTeam;
   const fixedTeam = !fixedAgent ? (teamPathMatch || validQueryTeam) : undefined;
 
   // 4. Página Isolada de Simulação (/simulacao, /simular, /equipe1/simulacao, /atendimentoN/simulacao)

@@ -77,7 +77,7 @@ export default function AttendantRedirect() {
   useEffect(() => {
     document.title = "Conectando ao atendimento | ZM SCD";
     document.querySelector('meta[name="robots"]')?.setAttribute("content", "noindex,nofollow");
-    document.querySelector('link[rel="canonical"]')?.setAttribute("href", location.origin + "/contato");
+    document.querySelector('link[rel="canonical"]')?.setAttribute("href", INSTITUTIONAL_DATA.siteUrl.replace(/\/+$/, "") + "/contato");
 
     // 3) /contato aberto diretamente sem sessionStorage oncred_handoff recente e UUID atendimento válido
     // não deve alocar nem disparar Lead; mostre voltar ao simulador.

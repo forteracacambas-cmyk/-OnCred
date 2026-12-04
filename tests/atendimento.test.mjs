@@ -30,7 +30,9 @@ const schema = (
   "\n" +
   (await readFile("migrations/0008_client_leads.sql", "utf8")) +
   "\n" +
-  (await readFile("migrations/0009_lead_simulation_copied.sql", "utf8"))
+  (await readFile("migrations/0009_lead_simulation_copied.sql", "utf8")) +
+  "\n" +
+  (await readFile("migrations/0010_equipes_1_to_10.sql", "utf8"))
 ).replace(/--[^\n]*/g, "");
 const legacySchema = (
   await readFile("migrations/0001_atendimento.sql", "utf8")
@@ -441,14 +443,17 @@ test("equipes isolam o rodízio por URL (/equipe1, /equipe2) mantendo o site pri
   const e1b = await s.add("Equipe 1 B", "11999991002");
   const e2a = await s.add("Equipe 2 A", "11999992001");
 
-  // Cria equipe1 e equipe2
-  const t1Res = await s.admin("teams", "POST", { name: "Equipe 1", slug: "equipe1", batchSize: 1 });
-  assert.equal(t1Res.status, 200);
-  const t1 = t1Res.data.team;
+  // Usa equipe1 e equipe2 já criadas por padrão (e valida criação de equipe extra)
+  const initialCfg = (await s.admin("config")).data;
+  const t1 = initialCfg.teams.find((x) => x.slug === "equipe1");
+  const t2Raw = initialCfg.teams.find((x) => x.slug === "equipe2");
+  assert.ok(t1 && t2Raw);
+  const t2Put = await s.admin("teams/" + t2Raw.id, "PUT", { name: "Equipe 2", slug: "equipe2", batchSize: 2, active: true });
+  assert.equal(t2Put.status, 200);
+  const t2 = { ...t2Raw, batch_size: 2 };
 
-  const t2Res = await s.admin("teams", "POST", { name: "Equipe 2", slug: "equipe2", batchSize: 2 });
-  assert.equal(t2Res.status, 200);
-  const t2 = t2Res.data.team;
+  const t11Res = await s.admin("teams", "POST", { name: "Equipe 11", slug: "equipe11", batchSize: 1 });
+  assert.equal(t11Res.status, 200);
 
   // Slugs reservados e duplicados devem ser recusados
   assert.equal((await s.admin("teams", "POST", { name: "Painel", slug: "painel" })).status, 400);
@@ -524,10 +529,14 @@ test("banco legado (apenas 0001) é atualizado automaticamente para suportar equ
 test("POST /api/admin/save publica alterações em lote e GET /api/team reflete status online", async (t) => {
   const s = await setup(t);
 
-  // Antes de criar equipe2, /api/team retorna 404
-  const notFound = await s.call("team?slug=equipe2");
+  // Equipe inexistente (/equipe99) retorna 404; equipe2 pré-criada existe sem atendentes
+  const notFound = await s.call("team?slug=equipe99");
   assert.equal(notFound.status, 404);
   assert.equal(notFound.data.online, false);
+  const preSeededE2 = await s.call("team?slug=equipe2");
+  assert.equal(preSeededE2.status, 200);
+  assert.equal(preSeededE2.data.exists, true);
+  assert.equal(preSeededE2.data.online, false);
 
   // Salva tudo de uma vez (equipe2 temporária + atendente temporário + ajuste de lote)
   const saveRes = await s.admin("save", "POST", {
@@ -1140,14 +1149,18 @@ test("/api/admin/stats retorna queues em tempo real sem catchup (chegando agora,
   await s.admin("config", "PUT", { batchSize: 10 });
   const a1 = await s.add("Ana", "11999990001");
   const a2 = await s.add("Bia", "11999990002");
-  const t3 = (
-    await s.admin("teams", "POST", {
-      name: "Equipe 3",
-      slug: "equipe3",
-      batchSize: 10,
-      syncMode: "general_reverse",
-    })
-  ).data.team;
+  const cfgTeams = (await s.admin("config")).data.teams;
+  const e3Existing = cfgTeams.find((x) => x.slug === "equipe3");
+  assert.ok(e3Existing);
+  const t3Put = await s.admin("teams/" + e3Existing.id, "PUT", {
+    name: "Equipe 3",
+    slug: "equipe3",
+    batchSize: 10,
+    active: true,
+    syncMode: "general_reverse",
+  });
+  assert.equal(t3Put.status, 200);
+  const t3 = e3Existing;
 
   // Inicial: todos com 0 hoje -> Geral: Ana (0/10, próximo Bia); Equipe 3: Bia (0/10, próximo Ana)
   let st = (await s.admin("stats?period=today")).data;
@@ -1620,3 +1633,57 @@ test("voltar/reordenar números no painel e apertar em salvar preserva o cursor 
   assert.equal((await s.route(await s.visitor())).data.name, "João");
 });
 
+test("equipes 1 até 10 (/equipe1 .. /equipe10) são criadas automaticamente na ordem 1..10 sem recriar excluídas", async (t) => {
+  const s = await setup(t, legacySchema);
+
+  const cfg = (await s.admin("config")).data;
+  assert.deepEqual(
+    cfg.teams.map((x) => x.slug),
+    [
+      "equipe1",
+      "equipe2",
+      "equipe3",
+      "equipe4",
+      "equipe5",
+      "equipe6",
+      "equipe7",
+      "equipe8",
+      "equipe9",
+      "equipe10",
+    ],
+  );
+  assert.deepEqual(
+    cfg.teams.map((x) => x.name),
+    [
+      "Equipe 1",
+      "Equipe 2",
+      "Equipe 3",
+      "Equipe 4",
+      "Equipe 5",
+      "Equipe 6",
+      "Equipe 7",
+      "Equipe 8",
+      "Equipe 9",
+      "Equipe 10",
+    ],
+  );
+
+  for (let n = 1; n <= 10; n++) {
+    const res = await s.call(`team?slug=equipe${n}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.exists, true);
+    assert.equal(res.data.active, true);
+    assert.equal(res.data.slug, `equipe${n}`);
+    assert.equal(res.data.name, `Equipe ${n}`);
+    assert.equal(res.data.syncMode, "independent");
+  }
+
+  // Excluir equipe4 permanece excluída mesmo após novas chamadas que executam ensureSchema
+  const e4 = cfg.teams.find((x) => x.slug === "equipe4");
+  const del = await s.admin(`teams/${e4.id}`, "DELETE");
+  assert.equal(del.status, 200);
+  assert.equal((await s.call("team?slug=equipe4")).status, 404);
+  const afterCfg = (await s.admin("config")).data;
+  assert.equal(afterCfg.teams.length, 9);
+  assert.ok(!afterCfg.teams.some((x) => x.slug === "equipe4"));
+});

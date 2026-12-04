@@ -149,9 +149,21 @@ function devApiPlugin() {
   };
 
   const defaultState = () => ({
-    devTeams: [
-      { id: "11111111-1111-1111-1111-111111111111", slug: "equipe1", name: "Equipe 1", batch_size: 1, active: 1, sync_mode: "independent", deleted: 0, cursorAgent: null as string | null, used: 0 },
-    ],
+    devTeams: Array.from({ length: 10 }, (_, idx) => {
+      const n = idx + 1;
+      const hex = n === 1 ? '11' : String(n).padStart(2, '0');
+      return {
+        id: `11111111-1111-1111-1111-1111111111${hex}`,
+        slug: `equipe${n}`,
+        name: `Equipe ${n}`,
+        batch_size: 1,
+        active: 1,
+        sync_mode: 'independent',
+        deleted: 0,
+        cursorAgent: null as string | null,
+        used: 0,
+      };
+    }),
     devAgents: [
       { id: "22222222-2222-2222-2222-222222222201", name: "Atendente Comercial 1", phone: "551130420181", position: 1, active: 1, deleted: 0, team_id: null },
       { id: "22222222-2222-2222-2222-222222222202", name: "Atendente Comercial 2", phone: "551130420182", position: 2, active: 1, deleted: 0, team_id: "11111111-1111-1111-1111-111111111111" },

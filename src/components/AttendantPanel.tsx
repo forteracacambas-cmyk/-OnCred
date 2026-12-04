@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ApiRequestOptions } from "../utils/atendimento";
+import { INSTITUTIONAL_DATA } from "../config/creditConfig";
 import "./panel.css";
 
 type Agent = {
@@ -304,7 +305,7 @@ function normalizeTeamSlugClient(input: string): string {
     /^atend(?:imento|ente)\d+$/i.test(s)
   ) {
     throw new Error(
-      "URL da equipe inválida ou reservada. Use letras minúsculas, números, '-' ou '_' (ex: equipe2, vendas).",
+      "URL da equipe inválida ou reservada. Use letras minúsculas, números, '-' ou '_' (ex: equipe1 até equipe10).",
     );
   }
   return s;
@@ -592,7 +593,7 @@ export default function AttendantPanel() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmDialog]);
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://zmscd.online";
+  const origin = INSTITUTIONAL_DATA.siteUrl.replace(/\/+$/, "");
 
   const isDirty = useMemo(() => {
     return (
@@ -3819,7 +3820,7 @@ export default function AttendantPanel() {
                       <label>
                         Nome da equipe
                         <input
-                          placeholder="Ex: Equipe 2, Equipe 3, Consignado"
+                          placeholder="Ex: Equipe 1, Equipe 2 ... Equipe 10"
                           value={teamName}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -3833,9 +3834,9 @@ export default function AttendantPanel() {
                         />
                       </label>
                       <label>
-                        URL ({origin}/{teamSlug || "equipe2"})
+                        URL ({origin}/{teamSlug || "equipe1"})
                         <input
-                          placeholder="equipe2"
+                          placeholder="equipe1"
                           value={teamSlug}
                           onChange={(e) => {
                             setTeamSlugTouched(true);

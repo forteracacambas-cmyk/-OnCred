@@ -43,7 +43,7 @@ export function normalizeTeamSlug(input) {
     /^atend(?:imento|ente)\d+$/i.test(s)
   ) {
     fail(
-      "URL da equipe inválida ou reservada. Use apenas letras minúsculas, números, '-' ou '_' (ex: equipe1, vendas).",
+      "URL da equipe inválida ou reservada. Use apenas letras minúsculas, números, '-' ou '_' (ex: equipe1 até equipe10).",
     );
   }
   return s;
@@ -217,6 +217,8 @@ async function ensureSchema(db) {
   let deliveriesCopiedIdxReady = false;
   let hasVisitorLeadCols = false;
   let hasDeliveryLeadCols = false;
+  let hasDefaultTeamsSeededCol = false;
+  let defaultTeamsSeededDone = false;
 
   try {
     hasTeams = !!(await db
@@ -316,6 +318,17 @@ async function ensureSchema(db) {
       phoneIdxReady =
         !!phoneIdx && String(phoneIdx.sql || "").includes("team_id");
     }
+
+    const settingsCols = await db.prepare("PRAGMA table_info(settings)").all();
+    hasDefaultTeamsSeededCol = (settingsCols.results || []).some(
+      (c) => c.name === "default_teams_seeded",
+    );
+    if (hasDefaultTeamsSeededCol) {
+      const seededRow = await db
+        .prepare("SELECT default_teams_seeded FROM settings WHERE id=1")
+        .first();
+      defaultTeamsSeededDone = Number(seededRow?.default_teams_seeded || 0) === 1;
+    }
   } catch {
     return;
   }
@@ -331,7 +344,9 @@ async function ensureSchema(db) {
     deliveriesCreatedAgentIdxReady &&
     deliveriesCopiedIdxReady &&
     hasVisitorLeadCols &&
-    hasDeliveryLeadCols
+    hasDeliveryLeadCols &&
+    hasDefaultTeamsSeededCol &&
+    defaultTeamsSeededDone
   )
     return;
 
@@ -476,6 +491,37 @@ async function ensureSchema(db) {
       upgradeStmts.push(db.prepare("DELETE FROM agent_catchup"));
     }
     await db.batch(upgradeStmts);
+  }
+
+  if (!hasDefaultTeamsSeededCol) {
+    try {
+      await db
+        .prepare(
+          "ALTER TABLE settings ADD COLUMN default_teams_seeded INTEGER NOT NULL DEFAULT 0",
+        )
+        .run();
+    } catch {}
+  }
+
+  if (!defaultTeamsSeededDone) {
+    const seedStmts = [];
+    for (let n = 1; n <= 10; n++) {
+      const hex = n === 1 ? "11" : String(n).padStart(2, "0");
+      const id = `11111111-1111-1111-1111-1111111111${hex}`;
+      const slug = `equipe${n}`;
+      const name = `Equipe ${n}`;
+      seedStmts.push(
+        db
+          .prepare(
+            "INSERT INTO teams (id, slug, name, batch_size, active, deleted, sync_mode, created_at) SELECT ?, ?, ?, 1, 1, 0, 'independent', ? WHERE NOT EXISTS (SELECT 1 FROM teams WHERE lower(slug)=lower(?) AND deleted=0) AND NOT EXISTS (SELECT 1 FROM teams WHERE id=?)",
+          )
+          .bind(id, slug, name, n, slug, id),
+      );
+    }
+    seedStmts.push(
+      db.prepare("UPDATE settings SET default_teams_seeded=1 WHERE id=1"),
+    );
+    await db.batch(seedStmts);
   }
 }
 
@@ -950,7 +996,7 @@ async function handle({ request, env, params }) {
       );
     }
 
-    // 2. Rota por equipe (/equipe1, /equipe2, /vendas, etc.) ou Site Principal (team_id = NULL)
+    // 2. Rota por equipe (/equipe1 até /equipe10) ou Site Principal (team_id = NULL)
     const specificTeam = data.team ? String(data.team).trim() : null;
     let targetTeam = null;
     if (specificTeam) {
